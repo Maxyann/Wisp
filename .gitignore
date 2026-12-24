@@ -1,0 +1,17 @@
+/.build/
+/.wordhint/
+/wordhint
+/wisp
+# Finder stores the project's custom folder icon as "Icon" plus a carriage return.
+/Icon?
+.DS_Store
+._*
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.p8
+*.mobileprovision
+*.xcuserstate
+xcuserdata/

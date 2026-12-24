@@ -1,0 +1,108 @@
+BUILD := .build
+COMMON := $(filter-out Sources/Command.swift,$(wildcard Sources/*.swift)) InputMethod/Link.swift InputMethod/Review.swift InputMethod/Assistant.swift InputMethod/Panel.swift
+SWIFTC := xcrun swiftc -swift-version 5 -module-cache-path $(BUILD)/module-cache
+IM := $(BUILD)/WordHintIME.app
+ICONS := $(BUILD)/WordHint.icns $(BUILD)/WordHintTemplate.tiff
+INPUT := InputMethod/Link.swift
+INSTALL := $(HOME)/Library/Input Methods/WordHintIME.app
+.PHONY: all test test-live
+all: wisp ime
+
+$(BUILD):
+	mkdir -p $@
+
+# Both names use the same executable and the same running assistant.
+wisp: wordhint
+	test -L $@ || ln -s wordhint $@
+
+wordhint: $(COMMON) Sources/Command.swift | $(BUILD)
+	$(SWIFTC) -O $^ -o $(BUILD)/wordhint
+	mv $(BUILD)/wordhint $@
+
+$(BUILD)/unit: $(COMMON) Tests/Unit.swift | $(BUILD)
+	$(SWIFTC) $^ -o $@
+
+$(BUILD)/fixture: Tests/Fixture.swift | $(BUILD)
+	$(SWIFTC) -parse-as-library $< -o $@
+
+$(BUILD)/chain: $(COMMON) Tests/FixtureClient.swift Tests/Samples.swift Tests/TestDisplay.swift Tests/EndToEnd.swift | $(BUILD)
+	$(SWIFTC) -O $^ -o $@
+
+$(BUILD)/im-unit: $(COMMON) Tests/IMUnit.swift | $(BUILD)
+	$(SWIFTC) $^ -o $@
+
+test: $(BUILD)/unit $(BUILD)/im-unit
+	$(BUILD)/unit
+	$(BUILD)/im-unit
+
+test-live: $(BUILD)/fixture $(BUILD)/chain
+	$(BUILD)/chain
+
+$(BUILD)/browser: $(COMMON) Tests/IMSource.swift Tests/FixtureClient.swift Tests/TestDisplay.swift Tests/Browser.swift | $(BUILD) $(BUILD)/fixture
+	$(SWIFTC) -O $^ -o $@
+
+.PHONY: test-browser
+test-browser: $(BUILD)/browser
+	$<
+
+$(BUILD)/model: Sources/Hint.swift Sources/Pi.swift Tests/Samples.swift Tests/Model.swift | $(BUILD)
+	$(SWIFTC) -O $^ -o $@
+
+.PHONY: test-model
+test-model: $(BUILD)/model
+	$<
+
+.PHONY: ime install-ime test-ime-model
+ime: $(IM)/Contents/_CodeSignature/CodeResources $(BUILD)/register
+
+$(BUILD)/WordHint.icns: InputMethod/Icons/WordHint.png | $(BUILD)
+	mkdir -p $(BUILD)/WordHint.iconset
+	@set -e; for n in 16 32 128 256 512; do \
+		base="$(BUILD)/WordHint.iconset/icon_$${n}x$${n}"; \
+		sips -Z $$n $< --out "$$base.png" >/dev/null; \
+		sips -Z $$((2*n)) $< --out "$$base@2x.png" >/dev/null; \
+	done
+	iconutil -c icns $(BUILD)/WordHint.iconset -o $@
+
+$(BUILD)/WordHintTemplate.tiff: InputMethod/Icons/WordHintTemplate.png | $(BUILD)
+	sips -Z 16 $< --out $(BUILD)/WordHintTemplate.png >/dev/null
+	sips -Z 32 -s dpiWidth 144 -s dpiHeight 144 $< --out $(BUILD)/WordHintTemplate@2x.png >/dev/null
+	tiffutil -cathidpicheck $(BUILD)/WordHintTemplate.png $(BUILD)/WordHintTemplate@2x.png -out $@
+
+$(IM)/Contents/_CodeSignature/CodeResources: $(INPUT) InputMethod/Input.swift InputMethod/Info.plist $(ICONS) | $(BUILD)
+	mkdir -p $(IM)/Contents/MacOS $(IM)/Contents/Resources
+	cp InputMethod/Info.plist $(IM)/Contents/
+	cp $(ICONS) $(IM)/Contents/Resources/
+	$(SWIFTC) -O $(filter %.swift,$^) -o $(IM)/Contents/MacOS/WordHintIME
+	codesign --force --sign - $(IM)
+	codesign --verify --strict $(IM)
+
+$(BUILD)/register: $(INPUT) InputMethod/Register.swift | $(BUILD)
+	$(SWIFTC) $^ -o $@
+
+install-ime: ime
+	test ! -e "$(INSTALL)" || test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' '$(INSTALL)/Contents/Info.plist')" = org.wordhint.inputmethod.English
+	ditto $(IM) "$(INSTALL)"
+	codesign --verify --strict "$(INSTALL)"
+	$(BUILD)/register
+
+$(BUILD)/im-model: Sources/Hint.swift Sources/Pi.swift InputMethod/Review.swift Tests/IMModel.swift | $(BUILD)
+	$(SWIFTC) -O $^ -o $@
+
+test-ime-model: $(BUILD)/im-model
+	$<
+
+$(BUILD)/im-live: $(COMMON) Tests/IMSource.swift Tests/FixtureClient.swift Tests/TestDisplay.swift Tests/IMLive.swift | $(BUILD)
+	$(SWIFTC) -O $^ -o $@
+
+.PHONY: test-ime-live test-ime-browser test-ime-recovery
+test-ime-live: $(BUILD)/fixture $(BUILD)/im-live
+	$(BUILD)/im-live
+	$(BUILD)/im-live --web
+
+test-ime-browser: $(BUILD)/browser
+	$< --ime
+
+test-ime-recovery: $(BUILD)/fixture $(BUILD)/im-live
+	$(BUILD)/im-live --drop-signals
+	$(BUILD)/im-live --web --drop-signals

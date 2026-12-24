@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.wordhint.inputmethod.English</string>
+    <key>CFBundleExecutable</key><string>WordHintIME</string>
+    <key>CFBundleName</key><string>Wisp</string>
+    <key>CFBundleDisplayName</key><string>Wisp</string>
+    <key>CFBundleIconFile</key><string>WordHint.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>LSUIElement</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>InputMethodConnectionName</key><string>org.wordhint.inputmethod.English_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>WordHintController</string>
+    <key>TISInputSourceID</key><string>org.wordhint.inputmethod.English</string>
+    <key>TISIntendedLanguage</key><string>en</string>
+    <key>tsInputMethodIconFileKey</key><string>WordHintTemplate.tiff</string>
+    <key>TISIconIsTemplate</key><true/>
+    <key>TISIconLabels</key><dict><key>CustomIcon</key><string>WordHintTemplate.tiff</string></dict>
+    <key>tsInputMethodCharacterRepertoireKey</key><array><string>Latn</string></array>
+</dict>
+</plist>
