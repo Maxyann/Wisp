@@ -64,9 +64,10 @@ $(BUILD)/WordHint.icns: InputMethod/Icons/WordHint.png | $(BUILD)
 	done
 	iconutil -c icns $(BUILD)/WordHint.iconset -o $@
 
-$(BUILD)/WordHintTemplate.tiff: InputMethod/Icons/WordHintTemplate.png | $(BUILD)
-	sips -Z 16 $< --out $(BUILD)/WordHintTemplate.png >/dev/null
-	sips -Z 32 -s dpiWidth 144 -s dpiHeight 144 $< --out $(BUILD)/WordHintTemplate@2x.png >/dev/null
+# The padding leaves about 13.5 pt of visible artwork in the 18 pt menu icon.
+$(BUILD)/WordHintTemplate.tiff: InputMethod/Icons/WordHintTemplate.png Makefile | $(BUILD)
+	sips -z 18 18 $< --out $(BUILD)/WordHintTemplate.png >/dev/null
+	sips -z 36 36 -s dpiWidth 144 -s dpiHeight 144 $< --out $(BUILD)/WordHintTemplate@2x.png >/dev/null
 	tiffutil -cathidpicheck $(BUILD)/WordHintTemplate.png $(BUILD)/WordHintTemplate@2x.png -out $@
 
 $(IM)/Contents/_CodeSignature/CodeResources: $(INPUT) InputMethod/Input.swift InputMethod/Info.plist $(ICONS) | $(BUILD)
