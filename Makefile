@@ -28,7 +28,7 @@ $(BUILD)/fixture: Tests/Fixture.swift | $(BUILD)
 $(BUILD)/chain: $(COMMON) Tests/FixtureClient.swift Tests/Samples.swift Tests/TestDisplay.swift Tests/EndToEnd.swift | $(BUILD)
 	$(SWIFTC) -O $^ -o $@
 
-$(BUILD)/im-unit: $(COMMON) Tests/IMUnit.swift | $(BUILD)
+$(BUILD)/im-unit: $(COMMON) Tests/IMUnit.swift Tests/ActivityTests.swift | $(BUILD)
 	$(SWIFTC) $^ -o $@
 
 test: $(BUILD)/unit $(BUILD)/im-unit
@@ -96,7 +96,11 @@ test-ime-model: $(BUILD)/im-model
 $(BUILD)/im-live: $(COMMON) Tests/IMSource.swift Tests/FixtureClient.swift Tests/TestDisplay.swift Tests/IMLive.swift | $(BUILD)
 	$(SWIFTC) -O $^ -o $@
 
-.PHONY: test-ime-live test-ime-browser test-ime-recovery
+.PHONY: test-ime-live test-ime-browser test-ime-recovery test-activity-live
+test-activity-live: $(BUILD)/fixture $(BUILD)/im-live
+	$(BUILD)/im-live --activity
+	$(BUILD)/im-live --activity --web
+
 test-ime-live: $(BUILD)/fixture $(BUILD)/im-live
 	$(BUILD)/im-live
 	$(BUILD)/im-live --web

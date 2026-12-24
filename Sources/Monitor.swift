@@ -1,6 +1,6 @@
 import AppKit
 
-protocol Suggesting: AnyObject {
+protocol Suggesting: EngineStatus {
     func prepare()
     func ask(_ hint: Hint, done: @escaping ([String]) -> Void)
     func cancel()
@@ -13,6 +13,7 @@ final class Monitor {
     static let pause = 0.36
     let read: (_ includeText: Bool) -> Capture?
     private let engine: Suggesting
+    private let activity: Activity?
     private let display: Displaying
     private var last: Capture?
     private var version = 0
@@ -26,10 +27,11 @@ final class Monitor {
     private var caretDeadline: TimeInterval?
     private var beforeComposition: (count: Int, cursor: Int)?
 
-    init(read: @escaping (Bool) -> Capture?, engine: Suggesting, display: Displaying) {
+    init(read: @escaping (Bool) -> Capture?, engine: Suggesting, display: Displaying, activity: Activity? = nil) {
         self.read = read
         self.engine = engine
         self.display = display
+        self.activity = activity
     }
 
     func start() {
@@ -67,6 +69,7 @@ final class Monitor {
         pending?.cancel()
         pending = nil
         requesting = false
+        activity?.finish(.cancelled)
         engine.cancel()
         suggestions.removeAll()
         display.hide()
@@ -150,6 +153,7 @@ final class Monitor {
         // A selection/caret move invalidates results, but does not imply typing.
         guard previous.count != now.count || previous.cursor == now.cursor else { return }
         guard now.cursor > 0 else { return }
+        activity?.edit()
         let token = version
         let work = DispatchWorkItem { [weak self] in
             guard let self, token == self.version else { return }
@@ -189,13 +193,18 @@ final class Monitor {
         }
         last = verified
         requesting = true
+        activity?.start(hint.mode.rawValue, timeout: Pi.classicTimeout, warm: engine.ready, classic: true)
         engine.ask(hint) { [weak self] words in
             guard let self, token == self.version else { return }
+            self.activity?.received()
+            if self.engine.failure != nil { self.activity?.failed(self.engine.failure) }
             guard let current = self.read(true) else { self.reset(); return }
             guard verified.sameTextPosition(current) else {
+                self.activity?.finish(.stale)
                 self.update(current); return
             }
             self.requesting = false
+            self.activity?.finish(words.isEmpty ? .empty : .ok, results: words.count)
             if current.waitingForCaret && !words.isEmpty {
                 self.suggestions = words
                 self.update(current)

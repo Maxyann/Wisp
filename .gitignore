@@ -1,5 +1,8 @@
 /.build/
 /.wordhint/
+# Protect local draft and runtime files, including rotated copies and exports.
+*.jsonl
+*.log
 /wordhint
 /wisp
 # Finder stores the project's custom folder icon as "Icon" plus a carriage return.

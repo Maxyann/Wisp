@@ -63,10 +63,30 @@ For live hints, Wisp currently expects Node at `/opt/homebrew/bin/node` and the 
 
 Switch to another input source to pause hints. To stop the assistant, run `./wisp stop` in the same checkout. It does not start at login. To uninstall, switch away, stop the assistant, remove Wisp from your keyboard input sources, and remove only `~/Library/Input Methods/WordHintIME.app`.
 
+## Draft history and performance
+
+Draft history is **off by default**. To save drafts for one run, start the assistant with `./wisp start-ime --send-to-pi --history`. An orange dot on the suggestion panel indicates recording. Switch input sources to pause, or run `./wisp stop` to stop. Restart without `--history` for hints alone.
+
+While Wisp is selected, this option saves distinct snapshots of eligible edited text, including unsent drafts and versions you later delete. A snapshot may include existing or pasted text in the field. Edits can arrive faster than an editor exposes them. Wisp cannot guarantee every intermediate version or tell whether a message was sent. Local saves are independent of the model pause and never replay history to Pi.
+
+| Command | Result |
+| --- | --- |
+| `./wisp history` | Print the 20 most recent saved drafts. This exposes private text in terminal scrollback. |
+| `./wisp stats` | Group request outcomes and p50/p95 timings by requested model, task, and settings. |
+| `./wisp logs` | Print the last 20 request events, including retries, timeouts, cancellations, and result counts. |
+| `./wisp history --clear` | Erase both draft files. Recording continues if enabled. |
+| `./wisp logs --clear` | Erase runtime records and reset statistics. |
+
+Use `--all` with `history` or `logs` for all retained entries. The two streams are separate, unencrypted JSON Lines files under `~/Library/Application Support/Wisp/`, restricted to your macOS account. Each keeps up to two 8 MiB files. Stopping or uninstalling leaves these files in place. Clear them separately if desired.
+
+Both modes log request metadata automatically. The runtime log excludes drafts, prompts, responses, and app names. **Request** measures one Pi attempt. **Total** measures from the detected edit or manual action and includes the pause, caret wait, and any retry. Percentiles include valid responses with zero suggestions. Failures and cancellations are counted separately. Evaluate the quality of suggestions separately from their speed.
+
+To compare settings, stop Wisp and restart with different options. For example, `./wisp start-ime --send-to-pi --model deepseek-flash --pause-ms 250 --timeout-ms 2800` changes the hint pause for that run. Use a DeepSeek model ID available to Pi. Grammar keeps its 16-second timeout. Run `./wisp --help` for supported ranges.
+
 ## What Wisp can see
 
 - The input method signals activation, editing, and dismissal. It passes no keystrokes or text to the assistant. The assistant uses macOS Accessibility to verify the focused editor and caret in [supported apps](Sources/Focus.swift).
-- The input-source mode skips oversized fields and requires a verified line range in the Notion desktop app. It filters recognized password, search, address, and terminal controls. Mislabelled fields and sensitive prose can evade these checks. Wisp does not read clipboard contents or maintain a typing history.
+- The input-source mode skips oversized fields and requires a verified line range in the Notion desktop app. It filters recognized password, search, address, and terminal controls. Mislabelled fields and sensitive prose can evade these checks. Wisp never reads the clipboard. Optional history uses the same eligibility checks as hints.
 - [Pi requests](Sources/Pi.swift) run in a fresh temporary directory with tools, extensions, MCP, context files, and session saving disabled. Text goes over standard input. Inference still uses the network. Stopping Wisp cannot retract requests already sent.
 - Some web and desktop editors expose incomplete accessibility data. Wisp may skip a hint if it cannot verify the field or caret. The pause is about 340 ms before inference. Network and editor delays can push total latency past two seconds. Model answers can be wrong or empty.
 
@@ -81,6 +101,7 @@ Run `make test` for offline checks. The optional GUI tests below use synthetic t
 | `make test-ime-live` | Native AppKit and WebKit editors, suggestions, manual grammar review, protected fields |
 | `make test-ime-browser` | A local page in an isolated Google Chrome profile |
 | `make test-ime-recovery` | First edit, deletion, and retyping with input-method signals deliberately dropped |
+| `make test-activity-live` | Unsent versions, rapid Return, protected fields, and live model timings with history kept in test memory |
 
 For bug reports, include the app version, field type, and a **synthetic** sentence that reproduces the problem. Leave out private drafts, credentials, and screenshots of personal work.
 

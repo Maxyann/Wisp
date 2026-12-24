@@ -1,10 +1,18 @@
 import Foundation
 
 /// A fresh print-mode invocation per pause. Nothing typed goes in argv,
-/// a shell, a previous prompt, an app log, or a Pi session file.
+/// a shell, a previous prompt, the runtime log, or a Pi session file.
 final class Pi {
     static let path = "/opt/homebrew/bin/pi"
-    static let model = "deepseek-flash"
+    static let provider = "deepseek"
+    static let defaultModel = "deepseek-flash"
+    static let thinking = "off"
+    static let classicTimeout = 2.6
+    let model: String
+    enum Failure { case launchFailed, timeout, piError, invalid }
+    private(set) var failure: Failure?
+    var ready: Bool { prepared?.process.isRunning == true }
+    init(model: String = Pi.defaultModel) { self.model = model }
     private struct Invocation {
         let process: Process
         let input: Pipe
@@ -54,10 +62,10 @@ final class Pi {
         p.currentDirectoryURL = working
         // Run the installed CLI with its Node interpreter; Pi alone handles login.
         p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/node")
-        p.arguments = [Self.path, "--print", "--provider", "deepseek", "--model", Self.model,
+        p.arguments = [Self.path, "--print", "--provider", Self.provider, "--model", model,
                        "--offline", "--no-approve", "--no-session", "--no-tools", "--no-mcp",
                        "--no-extensions", "--no-skills", "--no-themes", "--no-prompt-templates",
-                       "--no-context-files", "--thinking", "off", "--system-prompt", instructions]
+                       "--no-context-files", "--thinking", Self.thinking, "--system-prompt", instructions]
         p.standardInput = input
         p.standardOutput = output
         p.standardError = FileHandle.nullDevice
@@ -82,12 +90,15 @@ final class Pi {
     }
 
     func ask(_ hint: Hint, done: @escaping ([String]) -> Void) {
-        request(hint.input, instructions: Hint.instructions, timeout: 2.6) { data in
-            done(data.map(hint.validate) ?? [])
+        request(hint.input, instructions: Hint.instructions, timeout: Self.classicTimeout) { [weak self] data in
+            let words = data.flatMap(hint.parsed)
+            if data != nil && words == nil { self?.failure = .invalid }
+            done(words ?? [])
         }
     }
 
     func request(_ payload: Data, instructions: String, timeout seconds: Double, done: @escaping (Data?) -> Void) {
+        failure = nil
         let run: Invocation
         if let ready = prepared, ready.process.isRunning, instructions == Hint.instructions {
             timeout?.cancel()
@@ -95,7 +106,7 @@ final class Pi {
             run = ready
         } else {
             cancel()
-            guard let fresh = launch(instructions: instructions) else { done(nil); return }
+            guard let fresh = launch(instructions: instructions) else { failure = .launchFailed; done(nil); return }
             run = fresh
         }
         let p = run.process, input = run.input, output = run.output, working = run.working
@@ -103,6 +114,7 @@ final class Pi {
         let timer = DispatchWorkItem { [weak self] in
             guard let self, self.current === p else { return }
             self.cancel()
+            self.failure = .timeout
             done(nil)
         }
         timeout = timer
@@ -119,6 +131,7 @@ final class Pi {
                 self.timeout?.cancel()
                 self.timeout = nil
                 self.current = nil
+                if reply == nil { self.failure = .piError }
                 done(reply)
             }
         }

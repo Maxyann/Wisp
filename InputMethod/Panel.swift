@@ -22,6 +22,7 @@ final class HintPanel: NSPanel {
 
     var check: (() -> Void)?
     var pinyin: (() -> Void)?
+    var recording = false
     private var state: Card?
     private var caret = CGRect.zero
     private var expanded: Int?
@@ -131,6 +132,12 @@ final class HintPanel: NSPanel {
             guard l.frame.maxX + 10 <= maxWidth else { l.removeFromSuperview(); break }
             x = l.frame.maxX + 4
         }
+        if recording {
+            let dot = label("●", size: 10, color: .systemOrange, in: body, x: x + 6, y: 11)
+            dot.toolTip = "正在本机记录草稿"
+            dot.setAccessibilityLabel("正在本机记录草稿")
+            x = dot.frame.maxX + 4
+        }
         return NSSize(width: ceil(x) + 5, height: 36)
     }
 
@@ -146,7 +153,7 @@ final class HintPanel: NSPanel {
             title = items.isEmpty ? "未发现明显的语法问题" : "语法检查  ·  \(items.count) 处"
         case .closed: return .zero
         }
-        _ = label(title, size: 14, color: .white, in: body, x: 13, y: 10)
+        _ = label(recording ? title + "  ·  本机记录中" : title, size: 14, color: .white, in: body, x: 13, y: 10)
         let close = button("收起", CGRect(x: w - 56, y: 6, width: 49, height: 26), in: body, tint: wash, action: check)
         _ = label("收起", size: 12, color: .white, in: close, x: 10, y: 5)
         guard !edits.isEmpty, h > 105 else { return NSSize(width: w, height: 39) }

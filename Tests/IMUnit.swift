@@ -1,11 +1,15 @@
 import AppKit
 
-private final class Delayed: Inference {
+final class Delayed: Inference {
     var calls: [(Data, String, (Data?) -> Void)] = []
+    var timeouts = [Double]()
+    var failure: Pi.Failure?
+    var ready = false
     var preparations = 0
     func prepare() { preparations += 1 }
     func request(_ data: Data, instructions: String, timeout: Double, done: @escaping (Data?) -> Void) {
         calls.append((data, instructions, done))
+        timeouts.append(timeout)
     }
     func cancel() {} // Intentionally deliver obsolete callbacks.
 }
@@ -254,6 +258,7 @@ private final class Delayed: Inference {
         wait()
         check(screen == nil && model.calls.count == beforeCold + 2, "lost focus cancels cold wait")
         agent.stop()
+        do { try testActivity() } catch { print("FAIL activity:", error); exit(1) }
         print("PASS",assertions,"input method checks")
     }
 }

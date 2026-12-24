@@ -7,6 +7,7 @@ import Carbon.HIToolbox
     enum Failure: Error { case unavailable, wrongFocus, typing, missingSignal, noResults, ui, safety }
     static let isolated = CommandLine.arguments.contains("--isolated")
     static let recovery = CommandLine.arguments.contains("--drop-signals")
+    static let activityTest = CommandLine.arguments.contains("--activity")
     static let web = CommandLine.arguments.contains("--web")
     static let client = Client(web ? "webkit" : "native", draft: true)
     static let panel = HintPanel()
@@ -14,6 +15,10 @@ import Carbon.HIToolbox
     static var current: Card?
     static var expected = ""
     static var edits = 0
+    static var dismissals = 0
+    static let versions = ["o", "op", "opt", "opti", "opt", "opti", "opti."]
+    static var saved = [String]()
+    static var requests = [RequestLog]()
     static var agent: Assistant!
     static let grammar = "Every day she go to school, he have breakfast, they is late, I listen music, we enjoy to swim, and my sister can sings well."
 
@@ -40,6 +45,9 @@ import Carbon.HIToolbox
             try source?.select(in: client)
         }
         let pid = client.child.processIdentifier
+        let activity = activityTest ? Activity(options: RunOptions(history: true),
+            save: { saved.append($0.text) }, log: { requests.append($0) }) : nil
+        panel.recording = activityTest
         var field: AXUIElement?
         let launchedAt = Date()
         agent = Assistant(read: { full in
@@ -47,9 +55,10 @@ import Carbon.HIToolbox
             guard let c = client.reader.readFront(pid: pid, includeText: full, expected: full ? field : nil)
             else { return nil }
             if !full { field = c.field }
-            if full && c.before + c.after != expected { return nil }
+            if full && c.before + c.after != expected &&
+                !(activityTest && versions.contains(c.before + c.after)) { return nil }
             return c
-        }, engine: pi, display: { card, rect in
+        }, engine: pi, activity: activity, display: { card, rect in
             current = card
             panel.show(card, at: rect)
         })
@@ -58,6 +67,7 @@ import Carbon.HIToolbox
         let port = isolated ? nil : Signal.listen { s in
             guard focused, !recovery else { return }
             if s == .edit { edits += 1 }
+            if s == .dismiss { dismissals += 1 }
             agent.handle(s)
         }
         guard isolated || port != nil else { throw Failure.unavailable }
@@ -80,6 +90,10 @@ import Carbon.HIToolbox
         client.wait(0.25)
         guard focused else { throw Failure.wrongFocus }
         try source?.select(in: client)
+        if activityTest {
+            try testActivity()
+            return
+        }
         try input("I want to opti", word: "optimize")
         guard current!.words.allSatisfy({ $0.hasPrefix("opti") }) else { throw Failure.noResults }
         try image("words")
@@ -131,6 +145,51 @@ import Carbon.HIToolbox
         }
         guard reads == client.reader.rangeReads, !panel.isVisible else { throw Failure.safety }
         print("PASS passive focus, per-row explanation, collapse, selection, search/password zero reads")
+    }
+
+    static func testActivity() throws {
+        try client.send((web ? "rich" : "editor") + "||")
+        client.wait(0.3)
+        guard Signal.selected, focused, saved.isEmpty else { throw Failure.safety }
+        // Keep the assistant's event loop running during this fast typing burst.
+        try client.requests.fileHandleForWriting.write(contentsOf: Data("type|opti~i.\n".utf8))
+        client.wait(0.7)
+        try client.receive("ok")
+        print("Edit signals", edits, "saved lengths", saved.map(\.count), "model requests", requests.count)
+        guard saved == versions, requests.isEmpty,
+              panel.isVisible, !panel.isKeyWindow else { throw Failure.typing }
+        let previous = saved
+        try client.send((web ? "rich" : "editor") + "||")
+        client.wait(0.2)
+        guard saved == previous else { throw Failure.safety }
+        for _ in 0..<3 {
+            let dismissed = dismissals, count = saved.count
+            try client.requests.fileHandleForWriting.write(contentsOf: Data("type|opti↵\n".utf8))
+            client.wait(0.7)
+            try client.receive("ok")
+            print("Return after 24 ms, saved lengths", saved.dropFirst(count).map(\.count),
+                  "dismissals", dismissals - dismissed)
+            guard dismissals > dismissed, saved.dropFirst(count).elementsEqual(versions.prefix(4)), requests.isEmpty
+            else { throw Failure.typing }
+            try client.send((web ? "rich" : "editor") + "||")
+            client.wait(0.2)
+        }
+        expected = "I want to opti"
+        try client.send("type|" + expected)
+        let deadline = Date().addingTimeInterval(7)
+        repeat { client.wait(0.04) } while requests.last?.outcome != .ok && Date() < deadline
+        print(RequestLog.summary(requests))
+        guard saved.last == expected, requests.last?.outcome == .ok,
+              current?.words.contains("optimize") == true else { throw Failure.noResults }
+        let count = saved.count, reads = client.reader.rangeReads
+        for key in ["search", "password"] {
+            try client.send(key + "|synthetic|")
+            client.wait(0.2)
+            agent.handle(.edit)
+            client.wait(0.45)
+        }
+        guard saved.count == count, client.reader.rangeReads == reads, !panel.isVisible else { throw Failure.safety }
+        print("PASS unsent versions, clear, live model timing, search and password zero reads")
     }
 
     // Keep the regular suite strict about IMK delivery. Here all signals are

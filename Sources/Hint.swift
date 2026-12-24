@@ -133,8 +133,9 @@ struct Hint: Equatable, Encodable {
     }
 
     private struct Reply: Decodable { let han: String?; let words: [String] }
-    func validate(_ data: Data) -> [String] {
-        guard data.count <= 2048, let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+    func validate(_ data: Data) -> [String] { parsed(data) ?? [] }
+    func parsed(_ data: Data) -> [String]? {
+        guard data.count <= 2048, let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
         let isPinyin = (mode == .ambiguous || mode == .pinyin) && Clues.romanize(reply.han ?? "") == clue
         if mode == .pinyin && !isPinyin { return [] }
         let mustMatch = mode != .chinese && !isPinyin

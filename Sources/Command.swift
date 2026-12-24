@@ -6,11 +6,19 @@ enum Command {
     static let exe = Bundle.main.executableURL!.resolvingSymlinksInPath()
     static let state = exe.deletingLastPathComponent().appendingPathComponent(".wordhint", isDirectory: true)
     static let marker = state.appendingPathComponent("running")
+    static let logError = state.appendingPathComponent("log-error")
     static let usage = """
-    ./wisp start-ime --send-to-pi  Start the Wisp input source assistant (Pi / DeepSeek, up to 2048 UTF-16 units).
+    ./wisp start-ime --send-to-pi [options]  Start Wisp (Pi / DeepSeek, up to 2048 UTF-16 units).
+        --history                 Save eligible drafts locally for this run, including unsent versions.
+        --model deepseek-...      Request a different DeepSeek model in Pi.
+        --pause-ms 340            Hint delay, 100–2000 ms.
+        --timeout-ms 2800         Per-attempt hint timeout, 500–30000 ms.
     ./wisp start --send-to-pi      Start hints. Sends limited input to Pi / DeepSeek.
     ./wisp status                  Show running state.
     ./wisp stop                    Stop hints and cancel any request.
+    ./wisp history [--all|--clear] Show the last 20 saved drafts, show all, or erase them.
+    ./wisp logs [--all|--clear]    Show the last 20 runtime events, show all, or erase them.
+    ./wisp stats                   Compare latency and outcomes by model and configuration.
     """
     static func fail(_ reason: String) -> Never {
         FileHandle.standardError.write(Data((reason + "\n").utf8))
@@ -27,8 +35,25 @@ enum Command {
     static func main() {
         umask(0o077)
         signal(SIGPIPE, SIG_IGN)
-        let args = Array(CommandLine.arguments.dropFirst())
+        var args = Array(CommandLine.arguments.dropFirst())
         guard !args.isEmpty, args != ["--help"] else { print(usage); return }
+        let ime = args.first == "start-ime" || args.first == "_run-ime"
+        var options = RunOptions()
+        if ime && args.dropFirst().first == "--send-to-pi" {
+            guard let parsed = RunOptions.parse(Array(args.dropFirst(2))) else { fail(usage) }
+            options = parsed
+            args = Array(args.prefix(2))
+        } else if !ime {
+            options.pauseMS = Int(Monitor.pause * 1000)
+        }
+        switch args {
+        case ["history"], ["history", "--all"], ["history", "--clear"],
+             ["logs"], ["logs", "--all"], ["logs", "--clear"], ["stats"]:
+            do { print(try LocalLogs().report(args)) }
+            catch { fail("Could not access private Wisp logs. Check the local folder and file permissions.") }
+            return
+        default: break
+        }
         do {
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -37,13 +62,16 @@ enum Command {
         guard fd >= 0 else { fail("Cannot open Wisp lock.") }
         defer { close(fd) }
         let test = args.last == "--no-input"
-        let ime = args.first == "start-ime" || args.first == "_run-ime"
-        let status = {
-            (try? String(contentsOf: marker, encoding: .utf8)) == "ime" ? "Wisp IME" : "Wisp classic"
+        func status() -> String {
+            let info = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
+            let mode = info.hasPrefix("ime") ? "Wisp IME" : "Wisp classic"
+            let details = info.split(separator: "\n").dropFirst().first.map { " · " + $0 } ?? ""
+            let error = FileManager.default.fileExists(atPath: logError.path) ? " · LOG WRITES FAILED" : ""
+            return mode + " running" + details + error
         }
         switch args {
         case ["status"]:
-            print(running(fd) ? "\(status()) running" : "Wisp stopped")
+            print(running(fd) ? status() : "Wisp stopped")
         case ["stop"]:
             guard running(fd) else { print("Wisp stopped"); return }
             // Removing a private marker signals just our lock holder. No PID-based kills.
@@ -54,7 +82,7 @@ enum Command {
             }
             fail("Wisp has not stopped yet.")
         case ["start","--send-to-pi"], ["start","--no-input"], ["start-ime","--send-to-pi"], ["start-ime","--no-input"]:
-            guard !running(fd) else { print("\(status()) is running. To switch modes, run ./wisp stop first."); return }
+            guard !running(fd) else { print("\(status()). To change settings, run ./wisp stop first."); return }
             if ime && Signal.enabledSource == nil {
                 fail("Enable Wisp in System Settings → Keyboard → Input Sources before starting.")
             }
@@ -67,14 +95,15 @@ enum Command {
             try? FileManager.default.removeItem(at: marker)
             let p = Process()
             p.executableURL = exe
-            p.arguments = [ime ? "_run-ime" : "_run", args[1]]
+            p.arguments = [ime ? "_run-ime" : "_run"] + CommandLine.arguments.dropFirst(2)
             p.standardInput = FileHandle.nullDevice
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             do { try p.run() } catch { fail("Could not start Wisp.") }
             for _ in 0..<120 {
                 if FileManager.default.fileExists(atPath: marker.path) && running(fd) {
-                    print(test ? "Wisp running (input disabled)" : "\(status()) running · Pi / DeepSeek · ./wisp stop")
+                    print("\(status()) · ./wisp stop")
+                    if options.history { print("Local history includes unsent and deleted drafts. Use ./wisp history --clear to erase them.") }
                     if ime && !test { print("Select Wisp to send eligible drafts (up to 2048 UTF-16 units) for hints. Grammar runs on click.") }
                     return
                 }
@@ -82,7 +111,7 @@ enum Command {
                 usleep(50_000)
             }
             if p.isRunning { p.terminate() }
-            fail("Wisp did not start. Check existing Accessibility access.")
+            fail("Wisp did not start. Check existing Accessibility access and the private Wisp log folder.")
         case ["_run","--send-to-pi"], ["_run","--no-input"], ["_run-ime","--send-to-pi"], ["_run-ime","--no-input"]:
             guard flock(fd, LOCK_EX | LOCK_NB) == 0, AXIsProcessTrusted() else { exit(1) }
             signal(SIGHUP, SIG_IGN)
@@ -90,13 +119,21 @@ enum Command {
             app.setActivationPolicy(.accessory)
             _ = Clues.english
             let reader = FocusReader(draft: ime)
-            let engine = Pi()
+            let engine = Pi(model: options.model)
+            try? FileManager.default.removeItem(at: logError)
+            let logs: LocalLogs?
+            do {
+                logs = test ? nil : try LocalLogs(onError: { try? Data().write(to: logError, options: .atomic) })
+            } catch { exit(1) }
+            let activity = logs.map { Activity(options: options, save: $0.save, log: $0.log) }
             let stop: () -> Void
             if ime {
-                guard let end = Assistant.start(reader: reader, engine: engine, enabled: !test) else { exit(1) }
+                guard let end = Assistant.start(reader: reader, engine: engine, enabled: !test,
+                                                activity: activity) else { exit(1) }
                 stop = end
             } else {
-                let monitor = Monitor(read: { test ? nil : reader.capture(includeText: $0) }, engine: engine, display: Subtitle())
+                let monitor = Monitor(read: { test ? nil : reader.capture(includeText: $0) },
+                                      engine: engine, display: Subtitle(), activity: activity)
                 monitor.start()
                 stop = monitor.stop
             }
@@ -109,7 +146,7 @@ enum Command {
                 try? FileManager.default.removeItem(at: marker)
                 // A passive agent may never receive another AppKit event.
                 // End the child here so releasing its file lock cannot wait on one.
-                engine.finish { exit(0) }
+                engine.finish { logs?.flush(); exit(0) }
             }
             let signals = [SIGINT, SIGTERM].map { sig -> DispatchSourceSignal in
                 signal(sig, SIG_IGN)
@@ -118,7 +155,11 @@ enum Command {
                 source.resume()
                 return source
             }
-            do { try Data((ime ? "ime" : "classic").utf8).write(to: marker, options: .atomic) } catch { exit(1) }
+            let timeout = ime ? options.timeoutMS : Int(Pi.classicTimeout * 1000)
+            let info = test ? "input disabled" :
+                "Pi / \(options.model) · pause \(options.pauseMS) ms · timeout \(timeout) ms · history \(options.history ? "ON" : "off")"
+            let mode = ime ? "ime" : "classic"
+            do { try Data("\(mode)\n\(info)".utf8).write(to: marker, options: .atomic) } catch { exit(1) }
             let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
                 if !FileManager.default.fileExists(atPath: marker.path) || !AXIsProcessTrusted() {
                     MainActor.assumeIsolated { shutdown() }

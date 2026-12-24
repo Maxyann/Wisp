@@ -89,7 +89,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             let keys = Dictionary(uniqueKeysWithValues: zip("abcdefghijklmnopqrstuvwxyz", codes))
             func typeNext(_ remaining: Substring) {
                 guard let c = remaining.first else { self.ack(true); return }
-                let code = keys[Character(c.lowercased())] ?? (c == " " ? 49 : c == "." ? 47 : c == "," ? 43 : 51)
+                // ~ is Backspace and ↵ is Return in the synthetic input script.
+                let code = keys[Character(c.lowercased())] ?? (c == " " ? 49 : c == "." ? 47 : c == "," ? 43 : c == "↵" ? 36 : 51)
                 // Local NSEvent objects bypass the system input manager. Post to
                 // this isolated fixture PID only, never the global event stream.
                 for down in [true, false] {
