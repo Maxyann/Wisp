@@ -11,7 +11,7 @@ extension EngineStatus {
 
 struct RunOptions {
     var model = Pi.defaultModel
-    var pauseMS = 340
+    var pauseMS = 0
     var timeoutMS = 2800
     var history = false
 
@@ -27,7 +27,7 @@ struct RunOptions {
                 options.model = name
             case "--pause-ms":
                 guard let raw = args.popFirst(), let ms = Int(raw), (100...2000).contains(ms) else { return nil }
-                options.pauseMS = ms
+                // Accepted for existing launch scripts. Tab has no typing pause.
             case "--timeout-ms":
                 guard let raw = args.popFirst(), let ms = Int(raw), (500...30000).contains(ms) else { return nil }
                 options.timeoutMS = ms
@@ -43,6 +43,8 @@ struct RunOptions {
 struct DraftVersion: Codable, Equatable {
     let time: Date
     let text: String
+    // Older per-edit records have no trigger. Never infer a submission from them.
+    var trigger: String?
 }
 
 struct RequestLog: Codable {
@@ -125,7 +127,7 @@ final class Activity {
         let start = now()
         let config = RequestLog.Configuration(mode: classic ? "classic" : "ime", provider: Pi.provider,
             model: options.model, thinking: Pi.thinking, task: task, history: options.history,
-            pauseMS: task == "grammar" ? 0 : options.pauseMS, timeoutMS: Int((timeout * 1000).rounded()))
+            pauseMS: classic ? options.pauseMS : 0, timeoutMS: Int((timeout * 1000).rounded()))
         responseAt = nil
         active = Attempt(config: config, attempt: retry ? 2 : 1, warm: warm,
                          start: start, origin: editedAt ?? start)

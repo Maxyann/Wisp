@@ -109,7 +109,9 @@ struct Hint: Equatable, Encodable {
         left = String(preceding).trimmingCharacters(in: .whitespaces)
         right = rhs.trimmingCharacters(in: .whitespaces)
         clue = token.lowercased()
-        mode = pinyin ? .pinyin : chinese ? .chinese : (Clues.isEnglishPrefix(clue) ? .prefix : .ambiguous)
+        // In Wisp the user explicitly marks pinyin. Only the original
+        // sentence-fragment client still uses the English dictionary heuristic.
+        mode = pinyin ? .pinyin : chinese ? .chinese : (draft || Clues.isEnglishPrefix(clue) ? .prefix : .ambiguous)
     }
 
     static let instructions = """

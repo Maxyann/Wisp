@@ -4,7 +4,8 @@ extension IMUnit {
     static func testActivity() throws {
         let args = ["--history", "--model", "deepseek-sample", "--pause-ms", "100", "--timeout-ms", "1200"]
         let options = RunOptions.parse(args)!
-        check(options.history && options.model == "deepseek-sample", "opt in to history and a model")
+        check(options.history && options.model == "deepseek-sample" && options.pauseMS == 0,
+              "legacy pause option cannot enable automatic hints")
         for bad in [["--history", "--history"], ["--model", "../private"], ["--model", "deepseek-x\n"],
                     ["--pause-ms", "0"], ["--timeout-ms"], ["--timeout-ms", "90000"], ["--provider"]] {
             check(RunOptions.parse(bad) == nil, "reject invalid runtime settings")
@@ -17,8 +18,52 @@ extension IMUnit {
                                 log: { attempts.append($0); store.log($0) }, clock: { time })
         let off = Activity(options: RunOptions(), save: store.save, log: store.log)
         check(off.save == nil, "no draft sink by default")
+        for code: UInt16 in [36, 76] {
+            check(Signal.keyDown(code, flags: code == 36 ? [] : .numericPad, repeated: false, secure: false) == .enter,
+                  "plain Return and numeric keypad Enter")
+            for flag: NSEvent.ModifierFlags in [.command, .shift, .option, .control, .function] {
+                check(Signal.keyDown(code, flags: flag, repeated: false, secure: false) == .dismiss, "modified Return")
+            }
+            check(Signal.keyDown(code, flags: [], repeated: true, secure: false) == .dismiss, "ignore key repeat")
+            check(Signal.keyDown(code, flags: [], repeated: false, secure: true) == .dismiss, "ignore secure Return")
+        }
+        check(Signal.keyDown(48, flags: [], repeated: false, secure: false) == .tab, "plain Tab")
+        check(Signal.keyDown(48, flags: .capsLock, repeated: false, secure: false) == .tab, "Caps Lock is not a shortcut")
+        for flag: NSEvent.ModifierFlags in [.command, .shift, .control, .option, .function] {
+            check(Signal.keyDown(48, flags: flag, repeated: false, secure: false) == .dismiss, "modified Tab")
+        }
+        check(Signal.keyDown(48, flags: [], repeated: true, secure: false) == .dismiss, "no Tab auto-repeat")
+        check(Signal.keyDown(48, flags: [], repeated: false, secure: true) == .dismiss, "secure Tab")
+        for code: UInt16 in [53, 123, 126] {
+            check(Signal.keyDown(code, flags: [], repeated: false, secure: false) == .dismiss, "navigation never saves")
+        }
         let field = AXUIElementCreateApplication(getpid())
         let other = AXUIElementCreateApplication(getppid())
+        do {
+            var original = "Earlier. She go home. "
+            var saved = [String]()
+            let history = Activity(options: RunOptions(history: true), save: { saved.append($0.text) }, log: { _ in })
+            let session = Assistant(read: { full in
+                Capture(field: field, count: original.utf16.count, cursor: original.utf16.count,
+                        before: full ? original : "", after: "", caret: CGRect(x: 2, y: 3, width: 0, height: 18),
+                        metadataOnly: !full)
+            }, engine: Delayed(), activity: history, display: { _, _ in })
+            session.handle(.tab)
+            session.handle(.enter)
+            check(saved.isEmpty, "Tab in an unedited field never arms history")
+            for raw in ["We need to youhua'", "Before. They is late. "] {
+                session.handle(.activate)
+                original = raw
+                session.handle(.edit)
+                session.handle(.tab)
+                session.closeHint()
+                let before = saved.count
+                session.handle(.enter)
+                check(saved.count == before + 1 && saved.last == raw,
+                      "Return preserves original draft, marker, spaces and surrounding sentences")
+            }
+            session.stop()
+        }
         let engine = Delayed()
         var text = "Unchanged prose", focused: AXUIElement? = field
         var marked = false, missing = false, reads = 0
@@ -32,6 +77,7 @@ extension IMUnit {
         }, engine: engine, activity: activity, display: { _, _ in })
         agent.handle(.activate)
         agent.tick()
+        agent.handle(.enter)
         check(reads == 0 && versions.isEmpty, "activation never saves preexisting text")
         func change(_ value: String) { text = value; agent.handle(.edit) }
         change("A")
@@ -45,27 +91,89 @@ extension IMUnit {
         change("An unsent draft.")
         change("")
         agent.handle(.dismiss)
-        check(versions == ["A", "An", "And", "An", "At", "An unsent draft."], "unsent, rapid, deleted and equal-length edits without duplicates")
+        agent.handle(.enter)
+        check(versions.isEmpty, "typing, deleting, clearing and dismissing never persist drafts")
         check(engine.calls.isEmpty && attempts.isEmpty, "history does not initiate requests")
         text = ""
         agent.handle(.activate)
         agent.handle(.edit) // before the host commits the change
         text = "A delayed edit."
         wait(0.04)
-        check(versions.last == text, "catch a host update that follows the IMK notification")
+        check(versions.isEmpty, "delayed update stays in memory")
+        agent.handle(.enter)
+        agent.handle(.enter)
+        check(versions == ["A delayed edit."], "save once before Return, no duplicate without an edit")
+        text = ""; agent.handle(.activate)
+        change("I se"); change("I saw."); change("I see.")
+        text = ""
+        agent.handle(.enter)
+        check(versions == ["A delayed edit.", "I see."], "same editor already cleared on Return retains the last edit")
+        agent.handle(.activate)
+        change("She go home.")
+        text += "\n"
+        agent.handle(.enter)
+        check(versions.last == "She go home.", "keep original grammar, exclude the Return newline")
+        agent.handle(.activate)
+        change("Test a rich editor.")
+        text += "\n\n"
+        agent.handle(.enter)
+        check(versions.last == "Test a rich editor.", "ignore a WebKit empty paragraph after Return")
+        agent.handle(.activate)
+        change("First line\nSecond line.")
+        wait(0.15)
+        agent.tick()
+        check(versions.count == 4, "pause and refresh do not save")
+        agent.handle(.enter)
+        check(versions.count == 5 && versions.last == "First line\nSecond line.", "one multiline entry")
+        for suffix in ["", "\n", "\n\n"] {
+            let original = "I made an edit."
+            text = ""; agent.handle(.activate)
+            change(original)
+            text = suffix.isEmpty ? "" : original + suffix
+            let n = versions.count
+            agent.tick() // the editor changed before the Return signal
+            check(versions.count == n, "an observed newline or clear alone never saves")
+            agent.handle(.enter)
+            check(versions.count == n + 1 && versions.last == original, "AX ahead of IMK preserves original")
+        }
+        text = ""; agent.handle(.activate)
+        change("I typed something.")
+        text = ""; agent.tick()
+        wait(0.25)
+        let beforeEmpty = versions.count
+        agent.handle(.enter)
+        check(versions.count == beforeEmpty, "stale clear followed by empty Return never saves")
         agent.handle(.dismiss)
         let safeCount = versions.count
+        agent.handle(.activate)
+        change("Old draft.")
+        text = "New draft."
+        agent.handle(.enter)
+        check(versions.count == safeCount, "unknown replacement cannot save stale text")
+        text = ""; agent.handle(.activate)
+        change("Prior draft.")
+        agent.handle(.edit)
+        text = "password hidden"
+        wait(0.04)
+        text = ""
+        agent.handle(.enter)
+        check(versions.count == safeCount, "failed verification followed by clearing never saves the preceding version")
         for unsafe in ["Password is hidden", "mail@example.com", "code 1234", String(repeating: "X", count: 2050)] {
+            text = ""; agent.handle(.activate)
             change(unsafe)
+            agent.handle(.enter)
         }
-        marked = true; change("Uncommitted"); marked = false
-        missing = true; change("No caret"); missing = false
-        focused = nil; change("Unverified")
+        text = ""; agent.handle(.activate)
+        change("Uncommitted"); marked = true; agent.handle(.enter); marked = false
+        agent.handle(.activate)
+        change("No caret"); missing = true; agent.handle(.enter); missing = false
+        agent.handle(.activate)
+        change("Unverified"); focused = nil; agent.handle(.enter)
         focused = field; text = "Initial field"
         agent.handle(.activate)
-        agent.handle(.edit)
+        change("Editor has changed.")
         focused = other; text = "A different field"
-        wait(0.04)
+        agent.handle(.enter)
         agent.handle(.dismiss)
         check(versions.count == safeCount, "skip unsafe, composing, missing caret, ineligible and changed field")
         focused = field
@@ -76,20 +184,22 @@ extension IMUnit {
         change("The first opti")
         time += 0.1
         wait(0.15)
-        check(engine.timeouts == [1.2], "configured timeout and pause")
+        check(engine.calls.isEmpty, "recording and old pause option never trigger a request")
+        agent.handle(.tab)
+        check(engine.timeouts == [1.2], "configured timeout on Tab")
         time += 0.35
         engine.calls.last!.2(answer)
         check(attempts.count == 1 && attempts[0].prewarmed && attempts[0].results == 1, "one valid response")
-        check(attempts[0].totalMS == 450 && attempts[0].requestMS == 350, "separate elapsed and request durations")
-        check(attempts[0].config.model == options.model && attempts[0].config.pauseMS == 100 &&
+        check(attempts[0].totalMS == 350 && attempts[0].requestMS == 350, "measure latency from Tab")
+        check(attempts[0].config.model == options.model && attempts[0].config.pauseMS == 0 &&
               attempts[0].config.timeoutMS == 1200, "report actual model settings")
         change("The first opt")
-        wait(0.15)
+        agent.handle(.tab)
         agent.handle(.dismiss)
         engine.calls.last!.2(answer)
         check(attempts.count == 2 && attempts.last?.outcome == .cancelled, "cancel once, ignore late reply")
         change("We need to opti")
-        wait(0.15)
+        agent.handle(.tab)
         engine.failure = .timeout
         time += 1.2
         engine.calls.last!.2(nil)
@@ -98,20 +208,22 @@ extension IMUnit {
         engine.calls.last!.2(Data(#"{"words":[]}"#.utf8))
         check(attempts.suffix(2).map(\.outcome) == [.timeout, .empty] && attempts.last?.attempt == 2 &&
               attempts.last?.totalMS == 1400, "timeout and its retry include both waits")
-        agent.toggleCheck()
+        change("She goes home. ")
+        agent.handle(.tab)
         engine.calls.last!.2(Data(#"{"edits":[]}"#.utf8))
         check(attempts.last?.config.task == "grammar" && attempts.last?.outcome == .ok &&
               attempts.last?.config.timeoutMS == 16000, "zero errors is valid grammar")
         change("A different opti")
-        wait(0.15)
+        agent.handle(.tab)
         engine.calls.last!.2(Data("broken JSON".utf8))
         check(attempts.last?.outcome == .invalid, "malformed output is not a valid empty reply")
         change("The first opti")
-        wait(0.15)
+        agent.handle(.tab)
         text = "The first option"
         engine.calls.last!.2(answer)
         check(attempts.last?.outcome == .stale, "reply races changed text")
         agent.stop()
+        check(versions.count == safeCount, "hints, manual grammar, stale replies and stop never record")
 
         off.edit()
         off.start("prefix", timeout: 2.8, warm: false)
@@ -119,9 +231,14 @@ extension IMUnit {
         let report = try store.report(["stats"])
         check(report.contains("deepseek-flash") && report.contains("deepseek-sample") &&
               report.contains("timeouts=1") && report.contains("retries=1"), "stats grouped by model and config")
-        check(report.contains("request=200/350ms total=450/1400ms"), "percentiles exclude failures and cancellations")
+        check(report.contains("request=200/350ms total=350/1400ms"), "percentiles exclude failures and cancellations")
         let drafts = try store.rows(DraftVersion.self, in: .history)
-        check(drafts.map(\.text) == versions, "all saved versions survive disk round trip")
+        check(drafts.map(\.text) == versions && drafts.allSatisfy { $0.trigger == "enter" },
+              "disk contains only Enter records")
+        store.save(DraftVersion(time: Date(), text: "Old fragment"))
+        let modern = try store.report(["history", "--all"]), legacy = try store.report(["history", "--legacy"])
+        check(!modern.contains("Old fragment") && modern.contains("I see.") &&
+              legacy.contains("Old fragment") && !legacy.contains("I see."), "legacy data is accessible separately")
         let runtime = try store.report(["logs", "--all"])
         check(!runtime.contains("opti") && !runtime.contains("draft") && !runtime.contains("words") &&
               !runtime.contains("broken JSON") && !runtime.contains("Unverified"), "no inputs or outputs in runtime log")
@@ -133,7 +250,7 @@ extension IMUnit {
         _ = try second.report(["history", "--clear"])
         let empty = try store.report(["history"]), intact = try store.report(["logs", "--all"])
         check(empty == "No history entries." && intact == runtime, "independent history deletion while running")
-        for index in 1...25 { store.save(DraftVersion(time: Date(), text: "Version \(index)")) }
+        for index in 1...25 { store.save(DraftVersion(time: Date(), text: "Version \(index)", trigger: "enter")) }
         let recent = try store.report(["history"])
         check(recent.split(separator: "\n").count == 20 && recent.contains("Version 25"), "CLI shows recent versions")
         let small = try LocalLogs(folder: root.appendingPathComponent("rotation"), limit: 100)

@@ -6,30 +6,33 @@
 <p align="center">Find the English word you’re reaching for, right where you type.</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="LICENSE">MIT</a></p>
 
-Wisp is a macOS input source for people who write in English and sometimes think in Chinese. Start a word, type its pinyin, or use Chinese characters. Pause for a moment and up to four English suggestions appear beside the cursor. You choose what to type. Wisp never inserts a suggestion, rewrites your draft, or submits a message.
+Wisp is a macOS input source for people who write in English and sometimes think in Chinese. By default, a small icon beside the caret shows whether draft history is on (yellow dot) or off (gray dot). **Press Tab alone** to ask for a hint. The strip stays the same height as words appear. Editing collapses the result. Wisp never inserts a suggestion, rewrites your draft, or submits a message.
 
-<p align="center"><img src="Docs/words.png" width="344" alt="Wisp suggests optimize and optimise for I want to opti"></p>
+<p align="center"><img src="Docs/status.png" height="32" alt="History off">　<img src="Docs/status-recording.png" height="32" alt="History on">　<img src="Docs/words.png" height="32" alt="Word suggestions after opti and Tab"></p>
 
 > **Before you start**
 >
-> Suggestions are online. With the assistant running and Wisp selected, a typing pause can send the **entire eligible field** (up to 2,048 UTF-16 units) through your local Pi CLI to DeepSeek. This can include private text and may incur charges. Switch away from Wisp or stop the assistant before typing anything sensitive.
+> Suggestions are online. With Wisp selected, pressing Tab for word hints can send the **entire eligible field** (up to 2,048 UTF-16 units) as context through your local Pi CLI to DeepSeek. Grammar review sends only the current sentence. Typing and pausing never request hints. Requests can include private text and may incur charges. Switch away from Wisp or stop the assistant before typing anything sensitive.
 
 ## Try it
 
-Type a clue in a blank TextEdit document. Leave the cursor immediately after the clue, with no trailing space.
+Type one of these examples in a blank TextEdit document. Leave the cursor at the end and press Tab.
 
-| What you type | A possible hint |
+| Before pressing Tab | A possible hint |
 | --- | --- |
 | `I want to opti` | **optimize** |
 | `The first opti` | **option** |
-| `We need to youhua` | **optimize** |
+| `We need to youhua'` | **optimize** |
 | `I feel 生气` | **angry** |
-| `At the zoo we saw big cats. I saw a shizi` | **lion** |
-| `We walked through an orchard full of orange fruit. I saw a shizi` | **persimmon** |
+| `At the zoo we saw big cats. I saw a shizi'` | **lion** |
+| `She go home.` followed by a space | **She go → She goes** with an expandable explanation in Chinese |
 
-- **English prefixes** must match in full. A suggestion for `opti` must start with `opti` and add at least one letter.
-- **拼** tells Wisp to interpret the current letters as pinyin when it guessed English. Click again to return to automatic detection. Use joined pinyin without tone marks.
-- **✓ 语法** checks grammar on demand. Expand a row to see a short explanation in Simplified Chinese. Editing invalidates the previous suggestions.
+- **English prefixes** require at least two letters. Up to four suggestions must match the entire prefix and add at least one letter. Unmarked Latin letters are always interpreted as English.
+- **Pinyin** uses joined syllables without tones followed immediately by a single quote `'`. Smart quotes `‘` and `’` work too. A semicolon does not mark pinyin. The quote stays in your draft and is excluded from the clue.
+- **A space before the caret** starts a grammar and usage check when you press Tab. In mid-sentence, the check includes the words after the caret. After sentence-ending punctuation and a space, it checks the sentence you just finished. Expand a row for an explanation in Simplified Chinese. Click **收起** to collapse the panel.
+- When Wisp accepts Tab, the caret stays in place and no tab character is inserted. Modified keys such as Shift+Tab retain their normal behavior.
+
+<p align="center"><img src="Docs/pinyin.png" height="32" alt="Wisp suggests optimize after youhua' and Tab"></p>
 
 <details>
 <summary>See a grammar check with six separate suggestions</summary>
@@ -65,43 +68,51 @@ Switch to another input source to pause hints. To stop the assistant, run `./wis
 
 ## Draft history and performance
 
-Draft history is **off by default**. To save drafts for one run, start the assistant with `./wisp start-ime --send-to-pi --history`. An orange dot on the suggestion panel indicates recording. Switch input sources to pause, or run `./wisp stop` to stop. Restart without `--history` for hints alone.
+Draft history is **off by default**. To save drafts for one run, start the assistant with `./wisp start-ime --send-to-pi --history`. A yellow dot on the suggestion panel indicates recording. Switch input sources to pause, or run `./wisp stop` to stop. Restart without `--history` for hints alone.
 
-While Wisp is selected, this option saves distinct snapshots of eligible edited text, including unsent drafts and versions you later delete. A snapshot may include existing or pasted text in the field. Edits can arrive faster than an editor exposes them. Wisp cannot guarantee every intermediate version or tell whether a message was sent. Local saves are independent of the model pause and never replay history to Pi.
+With Wisp selected, pressing **Return or keypad Enter** after editing saves one copy of the eligible draft as it was just before the keypress. Original mistakes are preserved for review. Wisp keeps the latest draft in memory while you edit. Typing, pausing, pressing Tab, pressing Shift+Return or leaving the field does not write a history entry.
+
+Plain Return counts even when it inserts a newline. Clicking Send or using a modified shortcut does not trigger a save. An entry cannot confirm delivery. It may include text already in the field. Wisp skips entries when it cannot verify the editor or the final draft. Saving never replays history to Pi. When upgrading, update both the helper and installed input source with `make` and `make install-ime`, then relaunch the input source.
 
 | Command | Result |
 | --- | --- |
-| `./wisp history` | Print the 20 most recent saved drafts. This exposes private text in terminal scrollback. |
+| `./wisp history` | Print the last 20 Enter records. This exposes private text in terminal scrollback. |
+| `./wisp history --all` | Print all retained Enter records for review. |
+| `./wisp history --legacy` | Show older per-edit snapshots separately. |
 | `./wisp stats` | Group request outcomes and p50/p95 timings by requested model, task, and settings. |
 | `./wisp logs` | Print the last 20 request events, including retries, timeouts, cancellations, and result counts. |
-| `./wisp history --clear` | Erase both draft files. Recording continues if enabled. |
+| `./wisp history --clear` | Erase all retained drafts, including older snapshots. Recording continues if enabled. |
 | `./wisp logs --clear` | Erase runtime records and reset statistics. |
 
-Use `--all` with `history` or `logs` for all retained entries. The two streams are separate, unencrypted JSON Lines files under `~/Library/Application Support/Wisp/`, restricted to your macOS account. Each keeps up to two 8 MiB files. Stopping or uninstalling leaves these files in place. Clear them separately if desired.
+Use `logs --all` to see every retained request. Drafts and timing data are separate, unencrypted JSON Lines files under `~/Library/Application Support/Wisp/`, restricted to your macOS account. Each keeps up to two 8 MiB files. Stopping or uninstalling leaves these files in place. Clear them separately if desired.
 
-Both modes log request metadata automatically. The runtime log excludes drafts, prompts, responses, and app names. **Request** measures one Pi attempt. **Total** measures from the detected edit or manual action and includes the pause, caret wait, and any retry. Percentiles include valid responses with zero suggestions. Failures and cancellations are counted separately. Evaluate the quality of suggestions separately from their speed.
+Both modes log request metadata automatically. The runtime log excludes drafts, prompts, responses, and app names. **Request** measures one Pi attempt. In input-source mode, **Total** measures from Tab and includes the caret wait and any retry. Percentiles include valid responses with zero suggestions. Failures and cancellations are counted separately. Evaluate the quality of suggestions separately from their speed.
 
-To compare settings, stop Wisp and restart with different options. For example, `./wisp start-ime --send-to-pi --model deepseek-flash --pause-ms 250 --timeout-ms 2800` changes the hint pause for that run. Use a DeepSeek model ID available to Pi. Grammar keeps its 16-second timeout. Run `./wisp --help` for supported ranges.
+To compare settings, stop Wisp and restart with different options. For example, `./wisp start-ime --send-to-pi --model deepseek-flash --timeout-ms 2800` sets a 2.8-second timeout for each word request. Older launch scripts may still supply `--pause-ms`, which has no effect. Use a DeepSeek model ID available to Pi. Grammar keeps its 16-second timeout. Run `./wisp --help` for supported ranges.
 
 ## What Wisp can see
 
-- The input method signals activation, editing, and dismissal. It passes no keystrokes or text to the assistant. The assistant uses macOS Accessibility to verify the focused editor and caret in [supported apps](Sources/Focus.swift).
+- The input method signals activation, editing, Tab, plain Enter and dismissal. It passes no key codes or text to the assistant. The assistant uses macOS Accessibility to verify the focused editor and caret in [supported apps](Sources/Focus.swift).
+- Chromium can move focus even after the input method consumes Tab. With Wisp selected and a verified editor focused, the assistant filters plain Tab only in that application process. It never reads event characters or stores key codes. Leaving the editor or switching input sources removes the filter.
+- Codex, Grok Bot and Grok Build can recreate an editor as a chat loads. After Tab, Wisp temporarily keeps the eligible text in memory for a local comparison. It can reconnect once within 0.8 seconds of the request if the window, control type, bounds, caret position and full text match. Switching input sources pauses hints. Check with `./wisp status`.
 - The input-source mode skips oversized fields and requires a verified line range in the Notion desktop app. It filters recognized password, search, address, and terminal controls. Mislabelled fields and sensitive prose can evade these checks. Wisp never reads the clipboard. Optional history uses the same eligibility checks as hints.
 - [Pi requests](Sources/Pi.swift) run in a fresh temporary directory with tools, extensions, MCP, context files, and session saving disabled. Text goes over standard input. Inference still uses the network. Stopping Wisp cannot retract requests already sent.
-- Some web and desktop editors expose incomplete accessibility data. Wisp may skip a hint if it cannot verify the field or caret. The pause is about 340 ms before inference. Network and editor delays can push total latency past two seconds. Model answers can be wrong or empty.
+- Some web and desktop editors expose incomplete accessibility data. Wisp may skip a hint if it cannot verify the field or caret. Wisp verifies the field immediately on Tab. Network and editor delays can push total latency past two seconds. Model answers can be wrong or empty.
 
 The legacy `./wisp start --send-to-pi` command runs a separate, word-only overlay. It sends a limited sentence fragment and **does not pause when you switch input sources**. Stop it with `./wisp stop` before using the input-source mode.
 
 ## Development
 
-Run `make test` for offline checks. The optional GUI tests below use synthetic text and real model calls. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
+Run `make test` for offline checks. The GUI tests below use synthetic text. Only `test-ime-tab` uses offline replies. The other commands call the live model. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
 
 | Command | What it checks |
 | --- | --- |
+| `make test-ime-tab` | Installed input source, real Tab presses, stable strip height and position, hints and grammar with offline replies |
 | `make test-ime-live` | Native AppKit and WebKit editors, suggestions, manual grammar review, protected fields |
 | `make test-ime-browser` | A local page in an isolated Google Chrome profile |
-| `make test-ime-recovery` | First edit, deletion, and retyping with input-method signals deliberately dropped |
-| `make test-activity-live` | Unsent versions, rapid Return, protected fields, and live model timings with history kept in test memory |
+| `make test-ime-switch` | Switch between three Chrome editors without Return and check that old suggestions clear and new ones stay visible |
+| `make test-ime-recovery` | Check that Tab is still required when edit signals are deliberately dropped |
+| `make test-activity-live` | Plain Return, Shift+Return, immediate clearing, protected fields and live model timings with test history in memory |
 
 For bug reports, include the app version, field type, and a **synthetic** sentence that reproduces the problem. Leave out private drafts, credentials, and screenshots of personal work.
 

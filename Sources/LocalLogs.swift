@@ -126,7 +126,10 @@ final class LocalLogs {
             return try records.map { String(decoding: try encoder.encode($0), as: UTF8.self) }.joined(separator: "\n")
         }
         switch stream {
-        case .history: return try show(rows(DraftVersion.self, in: stream, all: all))
+        case .history:
+            let legacy = args.last == "--legacy"
+            let records = try rows(DraftVersion.self, in: stream, all: all || legacy)
+            return try show(records.filter { legacy ? $0.trigger == nil : $0.trigger == "enter" })
         case .runtime: return try show(rows(RequestLog.self, in: stream, all: all))
         }
     }

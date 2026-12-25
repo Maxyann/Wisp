@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254">
+  <title>Wisp · 松叶绿</title>
+  <defs>
+    <linearGradient id="base" x1=".24" y1="0" x2=".74" y2="1">
+      <stop stop-color="#284A3A"/><stop offset=".5" stop-color="#173A31"/><stop offset="1" stop-color="#0C281F"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#fff" stop-opacity=".26"/><stop offset=".16" stop-color="#fff" stop-opacity=".04"/>
+      <stop offset=".72" stop-color="#08172a" stop-opacity=".025"/><stop offset="1" stop-color="#08172a" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1=".87" x2="1" y2=".1">
+      <stop stop-color="#79DB91"/><stop offset=".53" stop-color="#C0F189"/><stop offset="1" stop-color="#F6FFB3"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#base)" stroke="url(#edge)" stroke-width="2" d="M388 94H866C960 94 1030 105 1091 166C1152 227 1163 297 1163 391V867C1163 961 1152 1031 1091 1092C1030 1153 960 1164 866 1164H388C294 1164 224 1153 163 1092C102 1031 91 961 91 867V391C91 297 102 227 163 166C224 105 294 94 388 94Z"/>
+  <path transform="translate(171 377)" fill="url(#ink)" d="
+    M3 223
+    C3 182 50 132 112 132
+    C191 132 211 197 223 266
+    C232 320 238 364 267 364
+    C312 364 347 160 459 160
+    C519 160 530 206 544 262
+    C555 307 564 360 592 360
+    C616 360 640 311 687 213
+    C742 98 821 3 901 3
+    C939 3 952 24 930 47
+    C864 116 824 173 772 279
+    C719 389 658 490 578 490
+    C506 490 470 422 455 358
+    C446 319 443 278 416 278
+    C361 278 335 487 238 487
+    C164 487 130 391 112 309
+    C102 264 96 246 75 246
+    C62 246 49 256 33 256
+    C13 256 3 244 3 223 Z"/>
+</svg>

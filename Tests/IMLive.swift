@@ -11,12 +11,13 @@ import Carbon.HIToolbox
     static let web = CommandLine.arguments.contains("--web")
     static let client = Client(web ? "webkit" : "native", draft: true)
     static let panel = HintPanel()
-    static let pi = Pi()
+    static let engine = FixtureModel.selected()
+    static var tabs = 0
     static var current: Card?
     static var expected = ""
     static var edits = 0
-    static var dismissals = 0
-    static let versions = ["o", "op", "opt", "opti", "opt", "opti", "opti."]
+    static var enters = 0
+    static let versions = ["o", "op", "opt", "opti", "opti.", "opti\n", "opti\n\n", "\n"]
     static var saved = [String]()
     static var requests = [RequestLog]()
     static var agent: Assistant!
@@ -32,7 +33,12 @@ import Carbon.HIToolbox
     static var focused: Bool {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == client.child.processIdentifier
     }
+    static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "\u{a0}", with: " ")
+    }
     static func verify() throws {
+        if engine is FixtureModel { try verifyStrip() }
         let source = try isolated ? nil : IMSource()
         defer { source?.restore() }
         try client.start()
@@ -45,35 +51,41 @@ import Carbon.HIToolbox
             try source?.select(in: client)
         }
         let pid = client.child.processIdentifier
-        let activity = activityTest ? Activity(options: RunOptions(history: true),
-            save: { saved.append($0.text) }, log: { requests.append($0) }) : nil
+        let activity = Activity(options: RunOptions(history: activityTest),
+            save: { saved.append($0.text) }, log: { requests.append($0) })
         panel.recording = activityTest
         var field: AXUIElement?
         let launchedAt = Date()
+        let trace = CommandLine.arguments.contains("--trace")
+        func report(_ message: String) {
+            if trace { print(Int(Date().timeIntervalSince(launchedAt) * 1000), message); fflush(stdout) }
+        }
         agent = Assistant(read: { full in
             guard isolated || Signal.selected, focused else { return nil }
             guard let c = client.reader.readFront(pid: pid, includeText: full, expected: full ? field : nil)
-            else { return nil }
+            else { report("no capture \(client.reader.reason)"); return nil }
+            report("read full=\(full) cursor=\(c.cursor) count=\(c.count) metadata=\(c.metadataOnly) \(client.reader.reason)")
             if !full { field = c.field }
-            if full && c.before + c.after != expected &&
-                !(activityTest && versions.contains(c.before + c.after)) { return nil }
+            if full && normalized(c.before + c.after) != expected &&
+                !(activityTest && (c.count == 0 || versions.contains(c.before + c.after))) { return nil }
             return c
-        }, engine: pi, activity: activity, display: { card, rect in
+        }, engine: engine, activity: activity, display: { card, rect in
             current = card
             panel.show(card, at: rect)
         })
-        panel.check = agent.toggleCheck
-        panel.pinyin = agent.togglePinyin
-        let port = isolated ? nil : Signal.listen { s in
-            guard focused, !recovery else { return }
+        panel.dismiss = agent.closeHint
+        let port = isolated ? nil : Signal.listen(availability: agent.availability) { s in
+            guard focused, !recovery || s == .tab else { return }
+            report("signal \(s)")
+            if s == .tab { tabs += 1 }
             if s == .edit { edits += 1 }
-            if s == .dismiss { dismissals += 1 }
+            if s == .enter { enters += 1 }
             agent.handle(s)
         }
         guard isolated || port != nil else { throw Failure.unavailable }
         defer {
             agent.stop()
-            if let port { CFMessagePortInvalidate(port) }
+            if let port { Signal.stopListening(port) }
         }
         print(web ? "WebKit" : "AppKit", isolated ? "synthetic trigger" : "installed IME")
         if recovery {
@@ -94,6 +106,7 @@ import Carbon.HIToolbox
             try testActivity()
             return
         }
+        if engine is FixtureModel && !isolated { try quickTab() }
         try input("I want to opti", word: "optimize")
         guard current!.words.allSatisfy({ $0.hasPrefix("opti") }) else { throw Failure.noResults }
         try image("words")
@@ -105,23 +118,21 @@ import Carbon.HIToolbox
             guard current?.words.isEmpty != false else { throw Failure.ui }
             expected = "I want to opti"
             try client.send("type|~")
+            try pressTab()
             let deadline = Date().addingTimeInterval(4)
             while current?.words.contains("optimize") != true && Date() < deadline { client.wait(0.04) }
             guard client.capture()?.before == expected, edits >= previous + 2,
                   current?.words.contains("optimize") == true else { throw Failure.missingSignal }
             print("PASS immediate invalidation, delete, regenerate")
         }
-        try input("I want to youhua", word: "optimize")
-        try input("My pet says meow. It is a mao")
-        try click("切换拼音解读")
-        let deadline = Date().addingTimeInterval(4)
-        while current?.waiting == true && Date() < deadline { client.wait(0.03) }
-        guard current?.pinyin == true, current?.words.contains("cat") == true else { throw Failure.noResults }
+        try input("I want to youhua'", word: "optimize")
+        guard current?.pinyin == true else { throw Failure.noResults }
+        try image("pinyin")
+        try input("My pet says meow. It is a mao'", word: "cat")
+        guard current?.pinyin == true else { throw Failure.noResults }
         print("PASS explicit pinyin for ambiguous Latin prefix")
-        try input(grammar)
-        guard current?.check == .closed else { throw Failure.ui }
-        try click("检查语法")
-        guard current?.check == .busy else { throw Failure.ui }
+        try input(grammar + " ")
+        guard current?.check != .closed else { throw Failure.ui }
         let started = Date()
         while current?.check == .busy && Date().timeIntervalSince(started) < 17 { client.wait(0.03) }
         guard case .results(let issues) = current?.check else { throw Failure.noResults }
@@ -129,10 +140,10 @@ import Carbon.HIToolbox
         guard let first = issues.first, issues.count >= 6 else { throw Failure.noResults }
         try click(first.from + " → " + first.to)
         guard children(panel.contentView!).compactMap({ ($0 as? NSTextField)?.stringValue }).contains(first.why),
-              client.capture()?.before == grammar else { throw Failure.ui }
+              client.capture().map({ normalized($0.before) }) == grammar + " " else { throw Failure.ui }
         try image("grammar")
         try click("收起")
-        guard current?.check == .closed else { throw Failure.ui }
+        guard current == Card() && panel.isVisible && panel.ignoresMouseEvents else { throw Failure.ui }
         try client.send("select||")
         client.wait(0.3)
         guard !panel.isVisible else { throw Failure.safety }
@@ -141,72 +152,156 @@ import Carbon.HIToolbox
             try client.send(key + "|synthetic|")
             client.wait(0.15)
             agent.handle(.edit)
+            agent.handle(.tab)
             client.wait(0.45)
         }
         guard reads == client.reader.rangeReads, !panel.isVisible else { throw Failure.safety }
         print("PASS passive focus, per-row explanation, collapse, selection, search/password zero reads")
     }
 
-    static func testActivity() throws {
-        try client.send((web ? "rich" : "editor") + "||")
-        client.wait(0.3)
-        guard Signal.selected, focused, saved.isEmpty else { throw Failure.safety }
-        // Keep the assistant's event loop running during this fast typing burst.
-        try client.requests.fileHandleForWriting.write(contentsOf: Data("type|opti~i.\n".utf8))
-        client.wait(0.7)
-        try client.receive("ok")
-        print("Edit signals", edits, "saved lengths", saved.map(\.count), "model requests", requests.count)
-        guard saved == versions, requests.isEmpty,
-              panel.isVisible, !panel.isKeyWindow else { throw Failure.typing }
-        let previous = saved
-        try client.send((web ? "rich" : "editor") + "||")
-        client.wait(0.2)
-        guard saved == previous else { throw Failure.safety }
-        for _ in 0..<3 {
-            let dismissed = dismissals, count = saved.count
-            try client.requests.fileHandleForWriting.write(contentsOf: Data("type|opti↵\n".utf8))
-            client.wait(0.7)
-            try client.receive("ok")
-            print("Return after 24 ms, saved lengths", saved.dropFirst(count).map(\.count),
-                  "dismissals", dismissals - dismissed)
-            guard dismissals > dismissed, saved.dropFirst(count).elementsEqual(versions.prefix(4)), requests.isEmpty
-            else { throw Failure.typing }
-            try client.send((web ? "rich" : "editor") + "||")
-            client.wait(0.2)
+    // Use the same panel for each transition, including a caret with just
+    // enough room above it for the idle strip and one at the right edge.
+    static func verifyStrip() throws {
+        guard let screen = NSScreen.screens.first else { throw Failure.unavailable }
+        let safe = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let strip = HintPanel()
+        strip.alphaValue = 0
+        defer { strip.show(nil, at: .zero) }
+        let states = [Card(), Card(waiting: true), Card(words: ["optimize", "optimise"]),
+                      Card(waiting: true, pinyin: true), Card(words: ["cat"], pinyin: true),
+                      Card(notice: .empty), Card(notice: .failed), Card(check: .busy),
+                      Card(check: .noEnglish), Card(check: .failed), Card(check: .results([])), Card()]
+        for point in [CGPoint(x: safe.midX, y: safe.midY), CGPoint(x: safe.maxX - 5, y: safe.maxY - 36),
+                      CGPoint(x: safe.minX + 5, y: safe.maxY - 12)] {
+            let rect = CGRect(x: point.x, y: screen.frame.maxY - point.y, width: 1, height: 18)
+            var idle: [CGRect]?
+            for card in states {
+                strip.show(card, at: rect)
+                guard strip.isVisible, !strip.isKeyWindow, strip.frame.height == 26,
+                      safe.insetBy(dx: -1, dy: -1).contains(strip.frame),
+                      let view = strip.contentView, view.subviews.first is NSImageView,
+                      view.subviews.count >= 2 else { throw Failure.ui }
+                let badge = view.subviews.prefix(2).map { strip.convertToScreen($0.convert($0.bounds, to: nil)) }
+                if idle == nil { idle = badge }
+                guard badge == idle, children(view).allSatisfy({ view.bounds.contains($0.convert($0.bounds, to: view)) }),
+                      card.idle || children(view).contains(where: { $0 is NSTextField }) else { throw Failure.ui }
+            }
         }
+        print("PASS fixed 26 pt strip, stable icon and dot through Tab, notices and collapse at screen edges")
+    }
+
+    static func quickTab() throws {
+        let editor = web ? "rich" : "editor"
+        try client.send(editor + "||")
+        client.wait(0.3)
+        guard !agent.canTab else { throw Failure.safety }
+        try client.tab()
+        guard tabs == 0 && requests.isEmpty else { throw Failure.safety }
+        try client.send(editor + "||")
+        client.wait(0.3)
+        expected = "opti"
+        // The final letter and Tab are separated by a single 24 ms key interval.
+        try client.requests.fileHandleForWriting.write(contentsOf: Data("type|opti⇥\n".utf8))
+        client.wait(0.85)
+        try client.receive("ok")
+        guard tabs == 1, requests.count == 1, current?.words.contains("optimize") == true,
+              client.capture()?.before == expected else { throw Failure.typing }
+        try client.send("type|⇤")
+        client.wait(0.3)
+        guard tabs == 1 && requests.count == 1 else { throw Failure.safety }
+        print("PASS empty field uses native Tab, immediate Tab triggers once, Shift+Tab stays native")
+    }
+
+    static func testActivity() throws {
+        func clear() throws {
+            try client.send((web ? "rich" : "editor") + "||")
+            client.wait(0.25)
+        }
+        func burst(_ keys: String) throws {
+            // Keep the assistant's event loop running while the fixture types.
+            try client.requests.fileHandleForWriting.write(contentsOf: Data("type|\(keys)\n".utf8))
+            client.wait(0.8)
+            try client.receive("ok")
+        }
+        try clear()
+        guard Signal.selected, focused, saved.isEmpty else { throw Failure.safety }
+        try burst("opti~i.")
+        print("Edit signals", edits, "history count", saved.count, "model requests", requests.count)
+        guard saved.isEmpty, requests.isEmpty, current == Card(), panel.isVisible,
+              panel.ignoresMouseEvents, !panel.isKeyWindow else { throw Failure.typing }
+        try image("status-recording")
+        try clear()
+        try burst("opti↩")
+        guard saved.isEmpty, enters == 0 else { throw Failure.safety }
+        try clear()
+        for clearOnReturn in [false, true] {
+            if clearOnReturn { try client.send("clear-on-return") }
+            for _ in 0..<3 {
+                let previous = enters, count = saved.count
+                try burst("opti~i↵")
+                let after = client.capture()
+                print("Return after 24 ms, clear", clearOnReturn, "signals", enters - previous,
+                      "saved lengths", saved.dropFirst(count).map(\.count), "field length", after?.count ?? -1,
+                      "trailing newlines", after.map { ($0.before + $0.after).reversed().prefix(while: \.isNewline).count } ?? -1)
+                guard enters == previous + 1, saved.count == count + 1, saved.last == "opti", requests.isEmpty,
+                      let after, clearOnReturn ? after.count == 0 : after.count > 4 else { throw Failure.typing }
+                try clear()
+            }
+        }
+        expected = "She go home."
+        try client.send("type|" + expected)
+        client.wait(0.55)
+        guard saved.count == 6, requests.isEmpty else { throw Failure.safety }
+        try client.send("type|↵")
+        client.wait(0.25)
+        guard saved.count == 7, saved.last == expected else { throw Failure.typing }
+        print("PASS exact original grammar after a pause and Return")
+        try clear()
         expected = "I want to opti"
         try client.send("type|" + expected)
+        client.wait(0.55)
+        try pressTab()
         let deadline = Date().addingTimeInterval(7)
         repeat { client.wait(0.04) } while requests.last?.outcome != .ok && Date() < deadline
         print(RequestLog.summary(requests))
-        guard saved.last == expected, requests.last?.outcome == .ok,
+        guard saved.count == 7, requests.last?.outcome == .ok,
               current?.words.contains("optimize") == true else { throw Failure.noResults }
         let count = saved.count, reads = client.reader.rangeReads
         for key in ["search", "password"] {
             try client.send(key + "|synthetic|")
             client.wait(0.2)
             agent.handle(.edit)
+            agent.handle(.enter)
             client.wait(0.45)
         }
         guard saved.count == count, client.reader.rangeReads == reads, !panel.isVisible else { throw Failure.safety }
-        print("PASS unsent versions, clear, live model timing, search and password zero reads")
+        print("PASS Enter only, no history on edit, Shift+Return, model result or protected fields")
     }
 
-    // Keep the regular suite strict about IMK delivery. Here all signals are
-    // deliberately discarded and only changes to the focused fixture count.
+    // Suppress unsolicited IMK signals. AX must keep the status current
+    // without requesting anything until an actual Tab is delivered.
     static func testMissedSignals() throws {
-        guard focused, Signal.selected, current == nil, client.reader.rangeReads == 0 else { throw Failure.safety }
+        guard focused, Signal.selected, current == Card(), client.reader.rangeReads == 0 else { throw Failure.safety }
         func pause(_ text: String, keys: String) throws {
             expected = text
-            let start = Date()
+            let reads = client.reader.rangeReads
             try client.send("type|" + keys)
+            client.wait(0.55)
+            guard current == Card(), client.reader.rangeReads == reads else { throw Failure.safety }
+            let start = Date()
+            try pressTab()
             repeat { client.wait(0.04) }
             while current?.words.isEmpty != false && Date().timeIntervalSince(start) < 6
             guard let words = current?.words, !words.isEmpty,
                   words.allSatisfy({ $0.hasPrefix("opti") && $0.count > 4 }),
                   panel.isVisible, !panel.isKeyWindow, focused, Signal.selected,
-                  client.capture()?.before == text else { throw Failure.noResults }
-            print("No IMK delivery:", keys.count, "keys,", words, Int(Date().timeIntervalSince(start)*1000), "ms including typing")
+                  client.capture()?.before == text else {
+                print("Recovery failed. Focus", focused, "selected", Signal.selected, "AX", client.reader.reason,
+                      "range reads", client.reader.rangeReads - reads, "panel", panel.isVisible,
+                      "words", current?.words.count ?? -1, "waiting", current?.waiting == true)
+                throw Failure.noResults
+            }
+            print("Dropped edits:", keys.count, "keys,", words, Int(Date().timeIntervalSince(start)*1000), "ms after Tab")
         }
         try pause("The first opti", keys: "i")
         expected = "The first opt"
@@ -217,13 +312,29 @@ import Carbon.HIToolbox
         expected = ""
         try client.send((web ? "rich" : "editor") + "||")
         client.wait(0.55)
-        guard current == nil else { throw Failure.ui }
+        guard current == nil || current == Card() else { throw Failure.ui }
         try pause("The first opti", keys: "The first opti")
+    }
+    static func pressTab() throws {
+        guard focused, agent.canTab else { print("Tab unavailable:", client.reader.reason); throw Failure.wrongFocus }
+        let before = tabs
+        if isolated { agent.handle(.tab) }
+        else {
+            try client.tab()
+            guard tabs == before + 1 else {
+                print("Tab signals", tabs - before, "focus intact", focused, "source selected", Signal.selected)
+                throw Failure.missingSignal
+            }
+        }
+        guard focused, let c = client.capture(), normalized(c.before) == expected else {
+            print("Tab changed the fixture or moved the caret")
+            throw Failure.typing
+        }
     }
     static func input(_ text: String, word: String? = nil) throws {
         guard focused else { throw Failure.wrongFocus }
         let field = web ? "rich" : "editor"
-        let previous = edits
+        let previous = edits, previousRequests = requests.count
         expected = text
         try client.send(field + "||")
         client.wait(0.25)
@@ -241,17 +352,21 @@ import Carbon.HIToolbox
                   !NSRunningApplication.runningApplications(withBundleIdentifier: Signal.bundle).isEmpty)
         }
         var c = client.capture()
-        while c?.before != text && Date().timeIntervalSince(started) < 1.7 {
+        while c.map({ normalized($0.before) }) != text && Date().timeIntervalSince(started) < 1.7 {
             client.wait(0.1)
             c = client.capture()
         }
-        print("Typed:", c?.before == text, client.reader.reason, "IMK signals:", edits - previous)
-        guard c?.before == text else { throw Failure.typing }
+        print("Typed:", c.map({ normalized($0.before) }) == text, client.reader.reason, "IMK signals:", edits - previous)
+        guard c.map({ normalized($0.before) }) == text else { throw Failure.typing }
         guard isolated || edits > previous else { throw Failure.missingSignal }
-        while (current == nil || current?.waiting == true || (word != nil && current?.words.isEmpty == true)
-               || edits > previous && edits - previous < text.count && Date().timeIntervalSince(started) < 0.85
-               || Date().timeIntervalSince(started) < 0.38)
-            && Date().timeIntervalSince(started) < 6.6 { client.wait(0.03) }
+        client.wait(0.32)
+        guard current == Card(), panel.isVisible, panel.ignoresMouseEvents, requests.count == previousRequests,
+              let body = panel.contentView, children(body).allSatisfy({ !($0 is NSButton) && !($0 is NSTextField) }),
+              children(body).contains(where: { $0 is NSImageView }) else { throw Failure.safety }
+        if text == "I want to opti" { try image("status") }
+        try pressTab()
+        while (current == nil || current?.waiting == true || (word != nil && current?.words.isEmpty == true))
+            && Date().timeIntervalSince(started) < 7.5 { client.wait(0.03) }
         print("Card:", current?.words ?? [], "ms:", Int(Date().timeIntervalSince(started)*1000),
               "visible",panel.isVisible, "state",client.reader.reason)
         guard let card = current, word.map(card.words.contains) ?? true else { throw Failure.noResults }

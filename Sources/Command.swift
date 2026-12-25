@@ -8,15 +8,17 @@ enum Command {
     static let marker = state.appendingPathComponent("running")
     static let logError = state.appendingPathComponent("log-error")
     static let usage = """
-    ./wisp start-ime --send-to-pi [options]  Start Wisp (Pi / DeepSeek, up to 2048 UTF-16 units).
-        --history                 Save eligible drafts locally for this run, including unsent versions.
+    ./wisp start-ime --send-to-pi [options]  Start Wisp (Tab only, Pi / DeepSeek, up to 2048 UTF-16 units).
+        Tab after a word gives hints, after a single quote reads pinyin, after a space checks the sentence.
+        --history                 Save the eligible draft only on plain Return or keypad Enter.
         --model deepseek-...      Request a different DeepSeek model in Pi.
-        --pause-ms 340            Hint delay, 100–2000 ms.
         --timeout-ms 2800         Per-attempt hint timeout, 500–30000 ms.
     ./wisp start --send-to-pi      Start hints. Sends limited input to Pi / DeepSeek.
     ./wisp status                  Show running state.
     ./wisp stop                    Stop hints and cancel any request.
-    ./wisp history [--all|--clear] Show the last 20 saved drafts, show all, or erase them.
+    ./wisp history [--all]         Show the last 20 Enter records or all Enter records.
+    ./wisp history --legacy        Show older per-edit history separately.
+    ./wisp history --clear         Erase all draft history, including older records.
     ./wisp logs [--all|--clear]    Show the last 20 runtime events, show all, or erase them.
     ./wisp stats                   Compare latency and outcomes by model and configuration.
     """
@@ -47,7 +49,7 @@ enum Command {
             options.pauseMS = Int(Monitor.pause * 1000)
         }
         switch args {
-        case ["history"], ["history", "--all"], ["history", "--clear"],
+        case ["history"], ["history", "--all"], ["history", "--legacy"], ["history", "--clear"],
              ["logs"], ["logs", "--all"], ["logs", "--clear"], ["stats"]:
             do { print(try LocalLogs().report(args)) }
             catch { fail("Could not access private Wisp logs. Check the local folder and file permissions.") }
@@ -67,7 +69,8 @@ enum Command {
             let mode = info.hasPrefix("ime") ? "Wisp IME" : "Wisp classic"
             let details = info.split(separator: "\n").dropFirst().first.map { " · " + $0 } ?? ""
             let error = FileManager.default.fileExists(atPath: logError.path) ? " · LOG WRITES FAILED" : ""
-            return mode + " running" + details + error
+            let paused = info.hasPrefix("ime") && !Signal.selected ? " · paused (Wisp not selected)" : ""
+            return mode + " running" + paused + details + error
         }
         switch args {
         case ["status"]:
@@ -103,8 +106,8 @@ enum Command {
             for _ in 0..<120 {
                 if FileManager.default.fileExists(atPath: marker.path) && running(fd) {
                     print("\(status()) · ./wisp stop")
-                    if options.history { print("Local history includes unsent and deleted drafts. Use ./wisp history --clear to erase them.") }
-                    if ime && !test { print("Select Wisp to send eligible drafts (up to 2048 UTF-16 units) for hints. Grammar runs on click.") }
+                    if options.history { print("History saves the current draft on plain Enter, including when Enter creates a new line.") }
+                    if ime && !test { print("Select Wisp and press Tab for hints. Add ' for pinyin or a space to check the current sentence.") }
                     return
                 }
                 if !p.isRunning { break }
@@ -117,7 +120,7 @@ enum Command {
             signal(SIGHUP, SIG_IGN)
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
-            _ = Clues.english
+            if !ime { _ = Clues.english }
             let reader = FocusReader(draft: ime)
             let engine = Pi(model: options.model)
             try? FileManager.default.removeItem(at: logError)
@@ -156,8 +159,9 @@ enum Command {
                 return source
             }
             let timeout = ime ? options.timeoutMS : Int(Pi.classicTimeout * 1000)
+            let trigger = ime ? "Tab only" : "pause \(options.pauseMS) ms"
             let info = test ? "input disabled" :
-                "Pi / \(options.model) · pause \(options.pauseMS) ms · timeout \(timeout) ms · history \(options.history ? "ON" : "off")"
+                "Pi / \(options.model) · \(trigger) · timeout \(timeout) ms · history \(options.history ? "Enter only" : "off")"
             let mode = ime ? "ime" : "classic"
             do { try Data("\(mode)\n\(info)".utf8).write(to: marker, options: .atomic) } catch { exit(1) }
             let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in

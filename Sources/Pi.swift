@@ -1,6 +1,6 @@
 import Foundation
 
-/// A fresh print-mode invocation per pause. Nothing typed goes in argv,
+/// A fresh print-mode invocation per request. Nothing typed goes in argv,
 /// a shell, a previous prompt, the runtime log, or a Pi session file.
 final class Pi {
     static let path = "/opt/homebrew/bin/pi"

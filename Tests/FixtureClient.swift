@@ -33,6 +33,12 @@ final class Client {
             throw error
         }
     }
+    // Keep the companion responsive while IMK asks about Tab readiness.
+    func tab() throws {
+        try requests.fileHandleForWriting.write(contentsOf: Data("type|⇥\n".utf8))
+        wait(0.25)
+        try receive("ok")
+    }
     func stop() {
         try? requests.fileHandleForWriting.close()
         if child.isRunning { child.terminate() }

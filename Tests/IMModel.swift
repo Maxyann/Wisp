@@ -6,10 +6,10 @@ import Foundation
         ("I want to opti", "", "optimize"),
         ("The first opti", "", "option"),
         ("The first opti", " costs less than the other one.", "option"),
-        ("I want to youhua", "", "optimize"),
-        ("We spent the day at the zoo watching big cats. I saw a shizi", "", "lion"),
-        ("We walked through an orchard full of orange fruit. I saw a shizi", "", "persimmon"),
-        ("The parcel has arrived. Please qianshou", " the package.", "sign")
+        ("I want to youhua'", "", "optimize"),
+        ("We spent the day at the zoo watching big cats. I saw a shizi'", "", "lion"),
+        ("We walked through an orchard full of orange fruit. I saw a shizi'", "", "persimmon"),
+        ("The parcel has arrived. Please qianshou'", " the package.", "sign")
     ]
     static let sentence = "Every day she go to school, he have breakfast, they is late, I listen music, we enjoy to swim, and my sister can sings well."
     static let pi = Pi()
@@ -19,7 +19,7 @@ import Foundation
         func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
         if i < samples.count {
             let (before, after, expected) = samples[i]
-            let hint = Hint(before: before, after: after, draft: true)!
+            guard case .word(let hint) = TabRequest(before: before, after: after) else { exit(1) }
             pi.ask(hint) { words in
                 let ok = words.contains(expected) && (hint.mode != .prefix || words.allSatisfy { $0.hasPrefix(hint.clue) })
                 print(ok ? "hit" : "miss", hint.clue, hint.mode, words, ms(), "ms")

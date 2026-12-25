@@ -1,6 +1,17 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// A Tab probe must not wait behind an Accessibility call to the same
+/// editor that is currently blocked in its input method.
+final class TabAvailability {
+    private let lock = NSLock()
+    private var available = false
+    var value: Bool {
+        get { lock.withLock { available } }
+        set { lock.withLock { available = newValue } }
+    }
+}
+
 // Only the CLI companion owns a receiver. The input source just sends signals.
 extension Signal {
     static var enabledSource: TISInputSource? {
@@ -11,20 +22,34 @@ extension Signal {
 
     // Exactly one assistant per user. No payload is accepted from any process.
     static var receive: ((Signal) -> Void)?
-    static func listen(_ action: @escaping (Signal) -> Void) -> CFMessagePort? {
+    private static let inbox = DispatchQueue(label: "Wisp.signals", qos: .userInteractive)
+    private static var tabReady: TabAvailability?
+    static func listen(availability: TabAvailability, _ action: @escaping (Signal) -> Void) -> CFMessagePort? {
         guard let port = CFMessagePortCreateLocal(nil, name, { _, id, data, _ in
             guard data == nil || CFDataGetLength(data) == 0 else { return nil }
-            if let signal = Signal(rawValue: id) { Signal.receive?(signal) }
+            // The host may be waiting for IMK. Only consult cached metadata
+            // here. The subsequent one-way signal revalidates the actual field.
+            if id == Signal.tabProbe {
+                return Unmanaged.passRetained(Data([Signal.tabReady?.value == true ? 1 : 0]) as CFData)
+            }
+            if let signal = Signal(rawValue: id) {
+                DispatchQueue.main.async { Signal.receive?(signal) }
+            }
             return nil
         }, nil, nil) else { return nil }
+        inbox.sync { tabReady = availability }
         receive = action
-        CFMessagePortSetDispatchQueue(port, .main)
+        CFMessagePortSetDispatchQueue(port, inbox)
         return port
+    }
+    static func stopListening(_ port: CFMessagePort) {
+        CFMessagePortInvalidate(port)
+        receive = nil
+        inbox.sync { tabReady = nil }
     }
 }
 
 protocol Inference: EngineStatus {
-    func prepare()
     func request(_ data: Data, instructions: String, timeout: Double, done: @escaping (Data?) -> Void)
     func cancel()
 }
@@ -35,8 +60,10 @@ struct Card: Equatable {
     var check = Check.closed
     var words: [String] = []
     var waiting = false
-    var canTogglePinyin = false
     var pinyin = false
+    enum Notice { case empty, failed }
+    var notice: Notice?
+    var idle: Bool { self == Card() }
 }
 
 /// All editor reads and UI updates happen on the companion's main queue.
@@ -51,18 +78,17 @@ final class Assistant {
                 return nil
             }
             let capture = reader.capture(includeText: includeText)
-            return !includeText || Signal.selected ? capture : nil
+            guard !includeText || (Signal.selected && !IsSecureEventInputEnabled()) else { return nil }
+            return capture
         }, engine: engine, activity: activity, display: panel.show)
-        panel.check = { [weak assistant] in assistant?.toggleCheck() }
-        panel.pinyin = { [weak assistant] in assistant?.togglePinyin() }
-        guard let port = Signal.listen({ signal in
-            if signal == .dismiss { reader.releaseBrowser() }
-            assistant.handle(signal)
-        }) else { return nil }
+        panel.dismiss = { [weak assistant] in assistant?.closeHint() }
+        // Keep the active app's accessibility bridge warm across navigation.
+        // The reader releases it on app/source change and when we stop.
+        guard let port = Signal.listen(availability: assistant.availability, assistant.handle) else { return nil }
         return {
-            CFMessagePortInvalidate(port)
-            Signal.receive = nil
+            Signal.stopListening(port)
             assistant.stop()
+            reader.releaseBrowser()
         }
     }
 
@@ -71,23 +97,44 @@ final class Assistant {
     private let activity: Activity?
     private let options: RunOptions
     private let display: (Card?, CGRect) -> Void
-    private var pending: DispatchWorkItem?
     private var poll: Timer?
     private var sourceChange: NSObjectProtocol?
     private var generation = 0
     private lazy var observation = FieldObservation { [weak self] value in
         if value { self?.tick() }
     }
+    private lazy var browserTab = ChromiumTab { [weak self] in
+        guard let self, let prior = self.baseline, let pid = prior.chromiumPID,
+              let current = self.read(false), current.chromiumPID == pid,
+              CFEqual(prior.field, current.field), current.cursor > 0, !current.composing else { return false }
+        // Release the host's event stream before reading text or starting Pi.
+        let token = self.generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.handle(.tab)
+        }
+        return true
+    }
+    let availability = TabAvailability()
     private var baseline: Capture? {
         didSet {
-            if baseline?.field != oldValue?.field || baseline?.count == 0 || baseline?.composing == true {
-                lastDraft = nil
-            }
             observation.watch(baseline?.field)
+            browserTab.watch(canTab ? baseline?.chromiumPID : nil)
+            availability.value = canTab && baseline?.chromiumPID == nil
         }
     }
-    private var lastDraft: String?
+    // A Tab may inspect a pre-existing field. It must never count as a
+    // recorded edit, or replace what Return would save.
     private var snapshot: Capture?
+    private var historyDraft: Capture?
+    private var awaitingCaret = false
+    private var reconnectUntil: TimeInterval = 0
+    // AX can report Return's effect before IMK delivers the corresponding signal.
+    private var beforeReturn: (draft: Capture, until: TimeInterval)?
+    private var entryDraft: Capture? {
+        if let beforeReturn, ProcessInfo.processInfo.systemUptime < beforeReturn.until { return beforeReturn.draft }
+        return historyDraft
+    }
     private var hiddenUntil: TimeInterval?
     private var card = Card()
 
@@ -116,33 +163,51 @@ final class Assistant {
         sourceChange = nil
     }
 
-    // A source notification is not evidence of typing. Only establish metadata,
-    // without overwriting an observed edit on a duplicate notification.
+    // IMK checks this without an AX round trip while handling the key.
+    var canTab: Bool {
+        guard let baseline else { return false }
+        return !baseline.composing && baseline.cursor > 0 && baseline.count > 0
+    }
+
+    private func status(_ c: Capture?) {
+        guard let c, !c.composing, c.caret.height > 0 else { display(nil, .zero); return }
+        display(Card(), c.caret)
+    }
+
+    // A source change or editor activation can show the status icon, never
+    // candidates. Duplicate activation must not cancel a live Tab request.
     private func prime() {
         let current = read(false)
         if let current, let baseline, CFEqual(current.field, baseline.field) { return }
-        if baseline != nil { reset() }
+        if baseline != nil { clear() }
         baseline = current
+        status(current)
         if current == nil { retryFocus() }
     }
 
-    // WebKit may publish its focused element just after activation. Only
-    // establish a baseline here, never treat delayed focus as a new edit.
     private func retryFocus() {
         let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
             guard let self, self.generation == token, self.baseline == nil else { return }
             self.baseline = self.read(false)
+            self.status(self.baseline)
         }
     }
 
     private func cancel() {
         generation &+= 1
-        pending?.cancel()
-        pending = nil
         activity?.finish(.cancelled)
         engine.cancel()
-        card.waiting = false
+        snapshot = nil
+        awaitingCaret = false
+        reconnectUntil = 0
+        hiddenUntil = nil
+        card = Card()
+    }
+
+    func closeHint() {
+        cancel()
+        status(baseline)
     }
 
     func reset() {
@@ -153,46 +218,48 @@ final class Assistant {
 
     private func clear() {
         cancel()
-        snapshot = nil
-        hiddenUntil = nil
-        card = Card()
+        historyDraft = nil
+        beforeReturn = nil
     }
 
     func handle(_ signal: Signal) {
-        // For an edit in a known field, the verified read already contains
-        // the metadata. Avoid two AX round trips while rapid edits are pending.
-        let recordingEdit = signal == .edit && activity?.save != nil && baseline != nil
-        let draft = recordingEdit ? read(true) : nil
-        let initial = signal == .dismiss ? nil : draft ?? read(false)
-        // An activation can arrive after the poll already saw the first edit.
-        if signal == .activate, pending != nil, let initial, baseline?.sameTextPosition(initial) == true { return }
-        begin(initial, edited: signal == .edit)
-        if initial == nil { retryFocus() }
+        switch signal {
+        case .activate: prime()
+        case .enter:
+            saveOnEnter()
+            reset()
+            retryFocus()
+        case .dismiss:
+            reset()
+            retryFocus()
+        case .tab: requestAtCursor()
+        case .edit:
+            // For opt-in history, read the verified current draft as soon as
+            // possible in case Return immediately clears the host editor.
+            let draft = activity?.save != nil && baseline != nil ? read(true) : nil
+            let initial = draft ?? read(false)
+            beginEdit(initial)
+            if initial == nil { retryFocus() }
+        }
     }
 
-    private func begin(_ initial: Capture?, edited: Bool) {
+    private func beginEdit(_ initial: Capture?) {
         let changed = initial.map { baseline?.sameTextPosition($0) == false } ?? false
         clear()
         baseline = initial
-        guard let initial, !initial.composing, edited else {
-            display(nil, .zero)
-            return
+        status(initial)
+        guard activity?.save != nil, let initial, !initial.composing else { return }
+        if !initial.metadataOnly, initial.caret.height > 0, Draft.allowed(initial.before + initial.after) {
+            historyDraft = initial
         }
-        activity?.edit()
-        if activity?.save != nil { recordEdit(initial, changed: changed) }
-        // The button needs only metadata. Local history never starts a request.
-        if initial.count > 0 && initial.count <= Draft.limit && initial.caret.height > 0 {
-            snapshot = initial
-            display(card, initial.caret)
-        } else {
-            display(nil, .zero)
+        if initial.metadataOnly || !changed || initial.count == 0 {
+            prepareEntry(initial, changed: changed)
         }
-        settle(initial.field)
     }
 
-    private func recordEdit(_ initial: Capture, changed: Bool) {
+    private func prepareEntry(_ initial: Capture, changed: Bool) {
         if initial.count > 0 && changed {
-            if initial.metadataOnly { sample(initial.field) } else { remember(initial) }
+            sample(initial.field)
             return
         }
         // IMK can arrive just before the host applies an edit. Recheck only
@@ -205,74 +272,144 @@ final class Assistant {
     }
 
     private func sample(_ field: AXUIElement) {
-        guard let c = read(true), CFEqual(c.field, field) else { return }
-        remember(c)
+        // An unverified edit must never fall back to the preceding draft when
+        // the host subsequently clears its input on Return.
+        historyDraft = nil
+        guard let c = read(true), CFEqual(c.field, field), !c.composing, !c.metadataOnly,
+              c.caret.height > 0, Draft.allowed(c.before + c.after) else { return }
+        historyDraft = c
     }
 
-    private func remember(_ c: Capture) {
-        guard let save = activity?.save, let baseline, CFEqual(c.field, baseline.field),
-              !c.composing, !c.metadataOnly, c.caret.height > 0 else { return }
-        let text = c.before + c.after
-        guard text != lastDraft else { return }
-        guard Draft.allowed(text) else { lastDraft = nil; return }
-        lastDraft = text
-        save(DraftVersion(time: Date(), text: text))
+    private func returnEffect(_ live: Capture, on draft: Capture) -> Bool {
+        if live.count == 0 { return live.before.isEmpty && live.after.isEmpty }
+        guard !live.metadataOnly, live.caret.height > 0 else { return false }
+        let text = draft.before + draft.after
+        let current = live.before + live.after
+        // WebKit can expose an extra empty paragraph at the end of a rich editor.
+        return ["\n", "\r", "\r\n"].contains { current == draft.before + $0 + draft.after }
+            || (draft.after.isEmpty && current == text + "\n\n")
     }
 
-    private func settle(_ field: AXUIElement, deadline: TimeInterval? = nil) {
-        let token = generation
-        let job = DispatchWorkItem { [weak self] in
-            guard let self, token == self.generation else { return }
-            self.pending = nil
-            guard let c = self.read(true), CFEqual(c.field, field), !c.composing else { self.reset(); return }
-            if c.waitingForCaret {
-                let now = ProcessInfo.processInfo.systemUptime
-                if let deadline, now >= deadline { self.reset(); return }
-                // Warm only an empty Pi process. No payload until a valid caret,
-                // safe bounded text and the original field have all been verified.
-                if deadline == nil && c.count <= Draft.limit { self.engine.prepare() }
-                self.settle(field, deadline: deadline ?? now + 3)
-                return
-            }
-            guard !c.metadataOnly, c.caret.height > 0, Draft.allowed(c.before + c.after) else { self.reset(); return }
-            self.remember(c)
-            self.snapshot = c
-            self.suggest(c, pinyin: false)
+    private func observedEdit(_ change: Capture) {
+        let previous = entryDraft
+        beginEdit(change)
+        // Retain a short-lived fallback only for an observed newline or clear.
+        // A new IMK edit, dismissal or focus change invalidates it immediately.
+        guard activity?.save != nil, let previous, !previous.metadataOnly,
+              CFEqual(previous.field, change.field),
+              returnEffect(historyDraft ?? change, on: previous) else { return }
+        beforeReturn = (previous, ProcessInfo.processInfo.systemUptime + 0.2)
+    }
+
+    private func saveOnEnter() {
+        guard let save = activity?.save, let draft = entryDraft,
+              !draft.metadataOnly, !draft.composing, draft.caret.height > 0, let baseline,
+              CFEqual(baseline.field, draft.field), Draft.allowed(draft.before + draft.after),
+              let live = read(true), CFEqual(live.field, draft.field),
+              !live.composing, !live.metadataOnly else { return }
+        let text = draft.before + draft.after
+        let unchanged = live.caret.height > 0 && live.before + live.after == text
+        guard unchanged || returnEffect(live, on: draft) else { return }
+        save(DraftVersion(time: Date(), text: text, trigger: "enter"))
+    }
+
+    // At most once per Tab, follow a remounted ProseMirror control in the
+    // same window. Do not compare text until the new, focused control has
+    // independently passed policy, geometry, selection and length checks.
+    private func reconnect(_ current: Capture) -> Capture? {
+        guard ProcessInfo.processInfo.systemUptime < reconnectUntil,
+              let old = snapshot, let anchor = old.composer, !old.metadataOnly,
+              !CFEqual(old.field, current.field), current.composer == anchor,
+              current.count == old.count, current.cursor == old.cursor, !current.composing,
+              Draft.allowed(old.before + old.after),
+              let live = read(true), CFEqual(live.field, current.field), live.composer == anchor,
+              !live.composing, !live.metadataOnly, live.caret.height > 0,
+              live.count == old.count, live.cursor == old.cursor,
+              live.before == old.before, live.after == old.after else { return nil }
+        reconnectUntil = 0
+        beforeReturn = nil
+        if let draft = historyDraft, draft.sameTextPosition(old) { historyDraft = live }
+        baseline = live
+        snapshot = live
+        return live
+    }
+
+    // A failed range read drops the reader's field binding. Rebind using
+    // metadata and retry only if the original control is still focused.
+    private func verifiedDraft(in field: AXUIElement) -> Capture? {
+        if let c = read(true), CFEqual(c.field, field), !c.composing { return c }
+        let current = read(false)
+        if let current, CFEqual(current.field, field), !current.composing,
+           let c = read(true), CFEqual(c.field, field), !c.composing { return c }
+        if let current, let live = reconnect(current) { return live }
+        clear()
+        baseline = current
+        status(current)
+        if current == nil { retryFocus() }
+        return nil
+    }
+
+    // This is the only way to start a hint. There is no edit debounce.
+    private func requestAtCursor() {
+        cancel()
+        activity?.edit()
+        let previous = baseline
+        guard let c = read(false), !c.composing, c.cursor > 0,
+              previous.map({ CFEqual($0.field, c.field) }) ?? true else { reset(); return }
+        baseline = c
+        snapshot = c
+        awaitingCaret = true
+        resolveTab()
+    }
+
+    private func resolveTab() {
+        guard let c = refresh() else { return }
+        awaitingCaret = false
+        guard let request = TabRequest(before: c.before, after: c.after) else { closeHint(); return }
+        if c.composer != nil { reconnectUntil = ProcessInfo.processInfo.systemUptime + 0.8 }
+        switch request {
+        case .word(let hint): suggest(hint, at: c)
+        case .grammar(let text): check(text, at: c)
         }
-        pending = job
-        let delay = deadline == nil ? Double(options.pauseMS) / 1000 : 0.10
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: job)
     }
 
-    // Reconnecting after a companion restart can lose the first IMK signal.
-    // Only a length change in the same verified field can recover an idle session.
     func tick() {
-        if snapshot != nil && pending == nil { refresh(recover: true); return }
+        if let beforeReturn, ProcessInfo.processInfo.systemUptime >= beforeReturn.until { self.beforeReturn = nil }
+        if awaitingCaret { resolveTab(); return }
+        if snapshot != nil { refresh(); return }
+        // Polling keeps the icon aligned and recovers missed edits for local
+        // history. A change is never permission to ask the model.
         let previous = baseline
         let now = read(false)
         if let previous, let now, CFEqual(previous.field, now.field), !previous.composing && !now.composing {
-            if now.count != previous.count { begin(now, edited: true); return }
-        } else if pending != nil { reset() }
+            if now.count != previous.count { observedEdit(now); return }
+            if now.cursor != previous.cursor {
+                clear()
+            }
+        } else if previous != nil {
+            clear()
+        }
         baseline = now
+        status(now)
     }
 
-    // A reply or a click is valid only for the same field, insertion point and text.
-    @discardableResult func refresh(recover: Bool = false) -> Capture? {
-        guard let old = snapshot, let c = read(true), !c.composing, CFEqual(old.field, c.field)
-        else { reset(); return nil }
+    @discardableResult func refresh() -> Capture? {
+        guard let field = snapshot?.field, let c = verifiedDraft(in: field),
+              let old = snapshot else { return nil }
         let now = ProcessInfo.processInfo.systemUptime
-        if let hiddenUntil, now >= hiddenUntil { reset(); return nil }
+        if let hiddenUntil, now >= hiddenUntil { closeHint(); return nil }
         guard old.sameTextPosition(c) else {
-            // A late reply can observe the last edit before the polling timer.
-            // Schedule that edit instead of losing both it and the obsolete reply.
-            if recover && (old.count != c.count ||
-                (!old.metadataOnly && !c.metadataOnly && old.before + old.after != c.before + c.after)) {
-                begin(c, edited: true)
+            if old.count != c.count ||
+                (!old.metadataOnly && !c.metadataOnly && old.before + old.after != c.before + c.after) {
+                observedEdit(c)
+            } else {
+                clear()
+                baseline = c
+                status(c)
             }
-            else { reset() }
             return nil
         }
-        if recover && c.waitingForCaret && !old.metadataOnly {
+        if c.waitingForCaret {
             if hiddenUntil == nil {
                 hiddenUntil = now + 3
                 display(nil, .zero)
@@ -280,18 +417,16 @@ final class Assistant {
             return nil
         }
         guard !c.metadataOnly, c.caret.height > 0 else { reset(); return nil }
-        remember(c)
+        baseline = c
         snapshot = c
-        if hiddenUntil != nil || old.caret != c.caret { display(card, c.caret) }
+        if !awaitingCaret && (hiddenUntil != nil || old.caret != c.caret) { display(card, c.caret) }
         hiddenUntil = nil
         return c
     }
 
-    private func suggest(_ c: Capture, pinyin: Bool, retry: Bool = true) {
-        let hint = Hint(before: c.before, after: c.after, draft: true, pinyin: pinyin)
-        card = Card(waiting: hint != nil, canTogglePinyin: hint?.mode == .prefix || pinyin, pinyin: pinyin)
+    private func suggest(_ hint: Hint, at c: Capture, retry: Bool = true) {
+        card = Card(waiting: true, pinyin: hint.mode == .pinyin)
         display(card, c.caret)
-        guard let hint else { engine.cancel(); return } // Keep the grammar button after a period or space.
         let token = generation
         let timeout = Double(options.timeoutMS) / 1000
         activity?.start(hint.mode.rawValue, timeout: timeout, warm: engine.ready, retry: !retry)
@@ -302,12 +437,12 @@ final class Assistant {
             self.card.waiting = false
             let words = data.flatMap(hint.parsed)
             self.card.words = words ?? []
-            if hint.mode == .ambiguous && self.card.words.isEmpty { self.card.canTogglePinyin = true }
-            guard let current = self.refresh(recover: true) else { self.activity?.finish(.stale); return }
+            if self.card.words.isEmpty { self.card.notice = words == nil ? .failed : .empty }
+            guard let current = self.refresh() else { self.activity?.finish(.stale); return }
             // Retry a transport failure only, never pressure the model to guess
             // when it returned no suitable candidates.
             if data == nil && retry {
-                self.suggest(current, pinyin: pinyin, retry: false)
+                self.suggest(hint, at: current, retry: false)
                 return
             }
             self.display(self.card, current.caret)
@@ -316,23 +451,7 @@ final class Assistant {
         }
     }
 
-    func togglePinyin() {
-        guard card.canTogglePinyin, card.check == .closed, let c = refresh() else { return }
-        cancel()
-        activity?.edit()
-        suggest(c, pinyin: !card.pinyin)
-    }
-
-    func toggleCheck() {
-        guard let c = refresh() else { return }
-        cancel()
-        if card.check != .closed {
-            card.check = .closed
-            display(card, c.caret)
-            return
-        }
-        let text = c.before + c.after
-        guard Draft.allowed(text) else { reset(); return }
+    private func check(_ text: String, at c: Capture) {
         guard let payload = Review.payload(text) else {
             card.check = .noEnglish
             display(card, c.caret)
@@ -342,7 +461,6 @@ final class Assistant {
         display(card, c.caret)
         let token = generation
         let timeout = 16.0
-        activity?.edit()
         activity?.start("grammar", timeout: timeout, warm: false)
         engine.request(payload, instructions: Review.instructions, timeout: timeout) { [weak self] data in
             guard let self, token == self.generation else { return }
@@ -350,7 +468,7 @@ final class Assistant {
             if data == nil { self.activity?.failed(self.engine.failure) }
             let edits = Review.parse(data, in: text)
             self.card.check = edits.map(Card.Check.results) ?? .failed
-            guard let current = self.refresh(recover: true) else { self.activity?.finish(.stale); return }
+            guard let current = self.refresh() else { self.activity?.finish(.stale); return }
             self.display(self.card, current.caret)
             self.activity?.finish(edits == nil ? .invalid : .ok, results: edits?.count ?? 0)
         }

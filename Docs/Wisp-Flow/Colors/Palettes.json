@@ -1,0 +1,62 @@
+[
+  {
+    "id": "01-mint", "name": "薄荷青", "reference": true,
+    "tile": ["#103747", "#062C3E", "#022638"],
+    "letter": ["#36E6CD", "#84F4D1", "#D0FBDF"],
+    "strip": "#1A1E27", "accent": "#85E8C7", "text": "#FFFFFF", "dotOn": "#FFD600", "dotOff": "#64666B"
+  },
+  {
+    "id": "02-cobalt", "name": "钴蓝",
+    "tile": ["#447CF2", "#2356D2", "#172E91"],
+    "letter": ["#79E4FF", "#C2F4FF", "#F7FFFF"],
+    "strip": "#152442", "accent": "#87D8FF", "text": "#F5FAFF", "dotOn": "#FFD600", "dotOff": "#737F92"
+  },
+  {
+    "id": "03-twilight", "name": "暮光紫",
+    "tile": ["#3C3167", "#281E49", "#1B1535"],
+    "letter": ["#9788FF", "#DBACFF", "#FFD2B8"],
+    "strip": "#28213C", "accent": "#D5B6FA", "text": "#FDF9FF", "dotOn": "#FFD600", "dotOff": "#80778F"
+  },
+  {
+    "id": "04-moss", "name": "松叶绿",
+    "tile": ["#284A3A", "#173A31", "#0C281F"],
+    "letter": ["#79DB91", "#C0F189", "#F6FFB3"],
+    "strip": "#182B24", "accent": "#B8EC94", "text": "#F6FBF1", "dotOn": "#FFD600", "dotOff": "#74847C"
+  },
+  {
+    "id": "05-amber", "name": "琥珀橙",
+    "tile": ["#4C3029", "#302122", "#20191C"],
+    "letter": ["#FF7658", "#FFB466", "#FFE7A4"],
+    "strip": "#322321", "accent": "#FFAE76", "text": "#FFF9F2", "dotOn": "#FFD600", "dotOff": "#8C7D79"
+  },
+  {
+    "id": "06-camellia", "name": "山茶红",
+    "tile": ["#CD4865", "#AC284F", "#711B46"],
+    "letter": ["#FFBEB3", "#FFE1D5", "#FFF9EB"],
+    "strip": "#391D2C", "accent": "#FFB4C7", "text": "#FFF7F9", "dotOn": "#FFD600", "dotOff": "#8C7580"
+  },
+  {
+    "id": "07-celadon", "name": "青瓷",
+    "tile": ["#F1FFF9", "#CEEFE5", "#9EDCCE"],
+    "letter": ["#075563", "#007975", "#109173"],
+    "strip": "#E4F5F0", "accent": "#007563", "text": "#153C3A", "dotOn": "#BA7900", "dotOff": "#7A8D88"
+  },
+  {
+    "id": "08-apricot", "name": "奶杏",
+    "tile": ["#FFF9EB", "#FFE9CA", "#F6C9A1"],
+    "letter": ["#8C392D", "#C45835", "#D35F27"],
+    "strip": "#FFF1DD", "accent": "#AD4927", "text": "#462B24", "dotOn": "#BB7300", "dotOff": "#94877A"
+  },
+  {
+    "id": "09-pearl", "name": "月白",
+    "tile": ["#FFFFFF", "#F0F3F8", "#D6DFEC"],
+    "letter": ["#202D45", "#40536F", "#677FA2"],
+    "strip": "#F6F7FA", "accent": "#405675", "text": "#232E42", "dotOn": "#B97700", "dotOff": "#808994"
+  },
+  {
+    "id": "10-mint-cyan", "name": "Mint × Cyan",
+    "tile": ["#A1FFD0", "#53F2DF", "#16D3F6"],
+    "letter": ["#062744", "#063E56", "#055870"],
+    "strip": "#102937", "accent": "#63F4DE", "text": "#F2FCFF", "dotOn": "#FFD600", "dotOff": "#70888F"
+  }
+]

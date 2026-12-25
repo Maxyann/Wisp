@@ -3,6 +3,15 @@ import ApplicationServices
 import Carbon.HIToolbox
 
 struct Capture {
+    // Some Electron chat editors replace their accessibility node as the
+    // conversation finishes loading. A window handle alone is insufficient.
+    struct Composer: Equatable {
+        let window: AXUIElement
+        let frame: CGRect
+        let classes: [String]
+        let identifier: String?
+    }
+
     let field: AXUIElement
     let count: Int
     let cursor: Int
@@ -11,6 +20,8 @@ struct Capture {
     let caret: CGRect // global AX coordinates (origin at top left)
     var metadataOnly = false
     var composing = false
+    var composer: Composer?
+    var chromiumPID: pid_t?
 
     var waitingForCaret: Bool { !composing && metadataOnly && count > 0 && caret == .zero }
 
@@ -198,6 +209,7 @@ final class FocusReader {
         guard !IsSecureEventInputEnabled(), CGDisplayIsAsleep(CGMainDisplayID()) == 0,
               active?.isActive == true else {
             baselineField = nil
+            releaseBrowser()
             return skip("inactive/secure")
         }
         guard let front = active, testPID == nil || testPID == front.processIdentifier,
@@ -208,8 +220,17 @@ final class FocusReader {
         let pid = front.processIdentifier
         let isChromium = Policy.chromiumHosts.contains(bundle)
         if includeText && baselineField == nil { return skip("no-baseline") }
-        let result = readFront(pid: pid, includeText: includeText, bundle: bundle, allowPendingCaret: isChromium,
-                               expected: includeText ? baselineField : nil)
+        let expected = includeText ? baselineField : nil
+        var result = readFront(pid: pid, includeText: includeText, bundle: bundle, allowPendingCaret: isChromium,
+                               expected: expected)
+        // Chrome can clear a composer between the range read and final checks,
+        // just before IMK delivers Return. Revalidate that same editor once.
+        if draft, includeText, let expected, result == nil, reason == "changed" || reason == "no-bounded-text",
+           front.isActive, !IsSecureEventInputEnabled() {
+            result = readFront(pid: pid, includeText: true, bundle: bundle, allowPendingCaret: isChromium,
+                               expected: expected)
+        }
+        if draft && isChromium { result?.chromiumPID = pid }
         baselineField = result?.field
         if isChromium, (reason == "no-focus" || reason == "caret" || reason == "empty"),
            front.isActive, !IsSecureEventInputEnabled() {
@@ -277,7 +298,8 @@ final class FocusReader {
         guard AX.editable(field) else { return skip("read-only") }
         // Accessible name and class metadata of this control only. Do not
         // follow AXTitleUIElement or inspect parents, children or sibling fields.
-        let identifiers = [kAXIdentifierAttribute, "AXDOMIdentifier", kAXPlaceholderValueAttribute,
+        let domID = metadata("AXDOMIdentifier") as? String
+        let identifiers = [kAXIdentifierAttribute, kAXPlaceholderValueAttribute,
                            "AXARIARole", "AXRoleDescription", "AXDOMInputType", "AXAutocomplete",
                            kAXTitleAttribute, kAXDescriptionAttribute]
             .compactMap { metadata($0) as? String }
@@ -285,7 +307,7 @@ final class FocusReader {
             // Design token CSS utilities are not indications of a secret field.
             !$0.hasPrefix("text-token-") && !$0.hasPrefix("bg-token-") && !$0.hasPrefix("border-token-")
         }
-        let labels = identifiers + classes
+        let labels = identifiers + classes + [domID].compactMap { $0 }
         guard reliable, Policy.safe(role: role, subrole: subrole, labels: labels),
               Policy.acceptsEditor(bundle: bundle, role: role, classes: classes) else { return skip("unsafe") }
         if let marked = AX.unpack(metadata("AXMarkedTextRange"), .cfRange, CFRange()),
@@ -298,12 +320,17 @@ final class FocusReader {
               let count = AX.attr(field, kAXNumberOfCharactersAttribute) as? Int,
               selection.location <= count else { return skip("selection") }
         let cursor = selection.location
-        // An empty field needs a baseline only, never a suggestion.
-        if count == 0 {
+        // The input source can show its idle status in an empty editor if
+        // the host exposes a verified caret. It never requests an empty draft.
+        if count == 0 && (!draft || includeText) {
             reason = "empty"
             return Capture(field: field, count: 0, cursor: 0, before: "", after: "", caret: .zero)
         }
         guard let caret = AX.caret(field, cursor: cursor, count: count) else {
+            if count == 0 {
+                reason = "empty"
+                return Capture(field: field, count: 0, cursor: 0, before: "", after: "", caret: .zero)
+            }
             // Empty ProseMirror editors can expose a placeholder line break
             // and no insertion rectangle. Keep only an edit baseline while the
             // host initializes. Never read or transmit text in this state.
@@ -323,10 +350,18 @@ final class FocusReader {
             return Capture(field: field, count: count, cursor: cursor, before: "", after: "",
                            caret: .zero, metadataOnly: true)
         }
+        var composer: Capture.Composer?
+        if draft, role == kAXTextAreaRole, let bundle,
+           ["com.openai.codex", Policy.grokBot, Policy.grokBuild].contains(bundle),
+           classes.contains("ProseMirror"), size.width > 0, size.height > 0,
+           let window = AX.attr(field, kAXWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID() {
+            composer = .init(window: window as! AXUIElement, frame: CGRect(origin: origin, size: size),
+                             classes: classes, identifier: domID)
+        }
         if !includeText {
             reason = "ok"
             return Capture(field: field, count: count, cursor: cursor, before: "", after: "",
-                           caret: caret, metadataOnly: true)
+                           caret: caret, metadataOnly: true, composer: composer)
         }
         // Notion may expose one large editable region for multiple blocks.
         // Require a bounded line in the same field, with no document fallback.
@@ -359,6 +394,7 @@ final class FocusReader {
         let ns = text as NSString
         reason = "ok"
         return Capture(field: field, count: count, cursor: cursor,
-                       before: ns.substring(to: left), after: ns.substring(from: left), caret: caret)
+                       before: ns.substring(to: left), after: ns.substring(from: left), caret: caret,
+                       composer: composer)
     }
 }

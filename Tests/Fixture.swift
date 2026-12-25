@@ -4,7 +4,7 @@ import WebKit
 // A separate test-only app. It owns all fields and accepts synthetic edit
 // commands solely over its parent's pipe. No system-wide synthetic key events.
 @main
-final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSTextViewDelegate {
     var window: NSWindow!
     var view: NSTextView!
     var web: WKWebView!
@@ -12,6 +12,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var search: NSSearchField!
     var other: NSTextView!
     var webMode = CommandLine.arguments.contains("webkit")
+    var clearOnReturn = false
     static let instance = Fixture()
     static func main() {
         let app = NSApplication.shared
@@ -45,6 +46,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             view.isAutomaticSpellingCorrectionEnabled = false
             view.isContinuousSpellCheckingEnabled = false
             view.isRichText = false
+            view.delegate = self
             other = NSTextView(frame: NSRect(x: 20, y: 10, width: 400, height: 45))
             other.string = "OTHER_FIELD_SYNTHETIC_CANARY"
             password = NSSecureTextField(frame: NSRect(x: 20, y: 95, width: 190, height: 26))
@@ -74,6 +76,20 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let key = fields[0]
         let before = fields.count >= 2 ? fields[1] : ""
         let after = fields.count >= 3 ? fields[2] : ""
+        if key == "clear-on-return" {
+            clearOnReturn = true
+            if !webMode { ack(true); return }
+            web.evaluateJavaScript("""
+                document.getElementById('rich').addEventListener('keydown', e => {
+                    if (e.key !== 'Enter' || e.shiftKey) return;
+                    e.preventDefault();
+                    e.currentTarget.textContent = '';
+                    getSelection().collapse(e.currentTarget, 0);
+                    e.currentTarget.dispatchEvent(new Event('input', {bubbles:true}));
+                });
+            """) { _, error in self.ack(error == nil) }
+            return
+        }
         if key == "ime-select" {
             selectInputMethod(attempts: 20)
             return
@@ -86,18 +102,20 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             // Feed only this fixture's own AppKit window. No global event posting.
             guard NSApp.isActive, window.isKeyWindow else { ack(false); return }
             let codes: [UInt16] = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6]
-            let keys = Dictionary(uniqueKeysWithValues: zip("abcdefghijklmnopqrstuvwxyz", codes))
+            let keys = Dictionary(uniqueKeysWithValues: zip("abcdefghijklmnopqrstuvwxyz .,';↵↩~⇥⇤",
+                                                             codes + [49,47,43,39,41,36,36,51,48,48]))
             func typeNext(_ remaining: Substring) {
                 guard let c = remaining.first else { self.ack(true); return }
-                // ~ is Backspace and ↵ is Return in the synthetic input script.
-                let code = keys[Character(c.lowercased())] ?? (c == " " ? 49 : c == "." ? 47 : c == "," ? 43 : c == "↵" ? 36 : 51)
+                // ↵ and ↩ are Return and Shift+Return, ⇥ and ⇤ are Tab and
+                // Shift+Tab. ~ is Backspace. Reject unsupported fixture keys.
+                guard let code = keys[Character(c.lowercased())] else { self.ack(false); return }
                 // Local NSEvent objects bypass the system input manager. Post to
                 // this isolated fixture PID only, never the global event stream.
                 for down in [true, false] {
                     guard NSApp.isActive, self.window.isKeyWindow,
                           let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
                     else { self.ack(false); return }
-                    event.flags = c.isUppercase ? .maskShift : []
+                    event.flags = c.isUppercase || "↩⇤".contains(c) ? .maskShift : []
                     event.postToPid(getpid())
                 }
                 // Give the client its normal event loop between keys, including the
@@ -139,6 +157,12 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             }
             ack(true)
         }
+    }
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard clearOnReturn, textView === view, selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        textView.string = ""
+        textView.didChangeText()
+        return true
     }
     // WebKit can acknowledge DOM focus before its input context is ready.
     func selectInputMethod(attempts: Int) {

@@ -20,12 +20,24 @@ final class HintPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    var check: (() -> Void)?
-    var pinyin: (() -> Void)?
+    var dismiss: (() -> Void)?
+    private lazy var icon: NSImage? = {
+        let resources = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Input Methods/WordHintIME.app/Contents/Resources")
+        let local = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
+        for folder in [local, local?.appendingPathComponent(".build"), resources].compactMap({ $0 }) {
+            if let image = NSImage(contentsOf: folder.appendingPathComponent("WordHintTemplate.tiff")) {
+                image.isTemplate = true
+                return image
+            }
+        }
+        return NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "Wisp")
+    }()
     var recording = false
     private var state: Card?
     private var caret = CGRect.zero
     private var expanded: Int?
+    private let stripHeight: CGFloat = 26
     private let mint = NSColor(srgbRed: 0.52, green: 0.91, blue: 0.78, alpha: 1)
     private let soft = NSColor(white: 0.74, alpha: 1)
     private let wash = NSColor(white: 1, alpha: 0.07)
@@ -80,11 +92,13 @@ final class HintPanel: NSPanel {
     }
 
     func show(_ card: Card?, at rect: CGRect) {
+        if card == nil && state == nil && !isVisible { return }
         if card?.check == .closed && state == card && rect == caret && isVisible { return }
         if card != state { expanded = nil }
         state = card
         caret = rect
         guard let card else { orderOut(nil); contentView = nil; return }
+        ignoresMouseEvents = card.check == .closed
         guard let primary = NSScreen.screens.first else { return }
         let top = primary.frame.maxY - rect.minY
         let point = CGPoint(x: rect.midX, y: top - rect.height / 2)
@@ -94,7 +108,7 @@ final class HintPanel: NSPanel {
         let safe = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let above = safe.maxY - top - 7, below = top - rect.height - 7 - safe.minY
         let room = max(above, below)
-        guard room >= 36 else { orderOut(nil); return }
+        guard room >= stripHeight else { orderOut(nil); return }
         let body = Surface()
         body.wantsLayer = true
         body.layer?.backgroundColor = NSColor(srgbRed: 0.101, green: 0.118, blue: 0.153, alpha: 0.985).cgColor
@@ -102,10 +116,14 @@ final class HintPanel: NSPanel {
         body.layer?.cornerCurve = .continuous
         body.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
         body.layer?.borderWidth = 0.75
-        let size = card.check == .closed
-            ? compact(card, body, min(540, safe.width))
-            : details(card, body, min(426, safe.width), min(370, room))
-        let x = min(max(safe.minX, point.x - 32), safe.maxX - size.width)
+        let size: CGSize, anchor: CGFloat
+        if case .results(let edits) = card.check, !edits.isEmpty {
+            size = details(edits, body, min(426, safe.width), min(370, room))
+            anchor = 32
+        } else {
+            (size, anchor) = compact(card, body, min(540, safe.width), right: safe.maxX - point.x)
+        }
+        let x = min(max(safe.minX, point.x - anchor), safe.maxX - size.width)
         let y = above >= size.height ? top + 7 : top - rect.height - size.height - 7
         let frame = NSRect(origin: NSPoint(x: round(x), y: round(y)), size: size)
         guard safe.insetBy(dx: -1, dy: -1).contains(frame) else { orderOut(nil); return }
@@ -116,47 +134,90 @@ final class HintPanel: NSPanel {
         displayIfNeeded()
     }
 
-    private func compact(_ card: Card, _ body: NSView, _ maxWidth: CGFloat) -> CGSize {
-        let grammar = button("检查语法", CGRect(x: 5, y: 5, width: 59, height: 26),
-                             in: body, tint: mint.withAlphaComponent(0.14), action: check)
-        _ = label("✓ 语法", size: 13, color: mint, in: grammar, x: 8, y: 4)
-        var x: CGFloat = 64
-        if card.canTogglePinyin {
-            let mode = button("切换拼音解读", CGRect(x: x + 4, y: 5, width: 27, height: 26),
-                              in: body, tint: card.pinyin ? mint : wash, action: pinyin)
-            _ = label("拼", size: 13, color: card.pinyin ? .black : soft, in: mode, x: 5, y: 4)
-            x += 31
+    // Waiting, hints and one-line notices extend the idle strip horizontally.
+    private func compact(_ card: Card, _ body: NSView, _ maxWidth: CGFloat, right: CGFloat) -> (CGSize, CGFloat) {
+        let height = stripHeight
+        let gap: CGFloat = 8
+        let mark = NSImageView(frame: CGRect(x: gap, y: height / 2 - 10, width: 20, height: 20))
+        mark.image = icon
+        mark.imageScaling = .scaleProportionallyUpOrDown
+        mark.contentTintColor = mint
+        mark.setAccessibilityLabel("Wisp")
+        body.addSubview(mark)
+        let dot = NSView(frame: CGRect(x: mark.frame.maxX + gap, y: height / 2 - 3, width: 6, height: 6))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.layer?.backgroundColor = (recording ? NSColor.systemYellow : soft.withAlphaComponent(0.45)).cgColor
+        dot.setAccessibilityElement(true)
+        dot.setAccessibilityLabel(recording ? "按回车时在本机保存草稿" : "草稿记录已关闭")
+        body.addSubview(dot)
+        let statusWidth = dot.frame.maxX + gap
+        // Keep the status group over the caret as suggestions appear and disappear.
+        let anchor = statusWidth / 2
+        if card.idle { return (NSSize(width: statusWidth, height: height), anchor) }
+
+        let hints = Surface()
+        let divider: CGFloat = 1
+        let limit = maxWidth - statusWidth - divider
+        var x = gap
+        func append(_ text: String, size: CGFloat, color: NSColor) -> Bool {
+            let field = label(text, size: size, color: color, in: hints, x: 0, y: 0)
+            // Space the visible glyphs, excluding NSTextField padding and font side bearings.
+            let glyphs = field.attributedStringValue.boundingRect(with: .zero, options: .usesDeviceMetrics)
+            let ink = backingAlignedRect(glyphs, options: .alignAllEdgesOutward)
+            let next = x + ink.width + gap
+            guard ceil(next) <= limit else { field.removeFromSuperview(); return false }
+            let y = text == "…" ? max(0, height / 2 + ink.midY - field.firstBaselineOffsetFromTop)
+                                : floor((height - field.frame.height) / 2)
+            field.setFrameOrigin(NSPoint(x: x - field.alignmentRectInsets.left - ink.minX, y: y))
+            x = next
+            return true
         }
-        for word in card.waiting ? ["…"] : card.words {
-            let l = label(word, size: 15, color: .white, in: body, x: x + 11, y: 8)
-            guard l.frame.maxX + 10 <= maxWidth else { l.removeFromSuperview(); break }
-            x = l.frame.maxX + 4
+        if card.pinyin { _ = append("拼音", size: 12, color: mint) }
+        let values: [String]
+        switch card.check {
+        case .busy: values = ["正在检查语法…"]
+        case .noEnglish: values = ["请先输入英文再检查语法"]
+        case .failed: values = ["检查未完成，按 Tab 重试"]
+        case .results: values = ["未发现明显的语法问题"]
+        case .closed:
+            switch card.notice {
+            case .empty: values = ["暂无候选"]
+            case .failed: values = ["提示未完成，按 Tab 重试"]
+            case nil: values = card.waiting ? ["…"] : card.words
+            }
         }
-        if recording {
-            let dot = label("●", size: 10, color: .systemOrange, in: body, x: x + 6, y: 11)
-            dot.toolTip = "正在本机记录草稿"
-            dot.setAccessibilityLabel("正在本机记录草稿")
-            x = dot.frame.maxX + 4
+        for word in values {
+            if !append(word, size: 14, color: .white) { break }
         }
-        return NSSize(width: ceil(x) + 5, height: 36)
+        if card.check != .closed {
+            let close = button("收起", CGRect(x: x, y: 3, width: 40, height: 20), in: hints, tint: wash, action: dismiss)
+            _ = label("收起", size: 12, color: .white, in: close, x: 6, y: 2)
+            x = close.frame.maxX + gap
+        }
+        // At the right screen edge grow to the left instead of moving the icon and dot.
+        let width = statusWidth + divider + ceil(x)
+        let extendLeft = width - anchor > right
+        let ruleX = extendLeft ? ceil(x) : statusWidth
+        if extendLeft {
+            mark.frame.origin.x += width - statusWidth
+            dot.frame.origin.x += width - statusWidth
+        }
+        let rule = NSView(frame: CGRect(x: ruleX, y: height / 2 - 7, width: divider, height: 14))
+        rule.wantsLayer = true
+        rule.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.17).cgColor
+        body.addSubview(rule)
+        hints.frame = CGRect(x: extendLeft ? 0 : rule.frame.maxX, y: 0, width: ceil(x), height: height)
+        body.addSubview(hints)
+        return (NSSize(width: width, height: height), extendLeft ? width - anchor : anchor)
     }
 
-    private func details(_ card: Card, _ body: NSView, _ w: CGFloat, _ h: CGFloat) -> CGSize {
-        let title: String
-        var edits = [Edit]()
-        switch card.check {
-        case .busy: title = "正在检查语法…"
-        case .noEnglish: title = "请先输入英文再检查语法"
-        case .failed: title = "检查未完成，请收起后重试"
-        case .results(let items):
-            edits = items
-            title = items.isEmpty ? "未发现明显的语法问题" : "语法检查  ·  \(items.count) 处"
-        case .closed: return .zero
-        }
-        _ = label(recording ? title + "  ·  本机记录中" : title, size: 14, color: .white, in: body, x: 13, y: 10)
-        let close = button("收起", CGRect(x: w - 56, y: 6, width: 49, height: 26), in: body, tint: wash, action: check)
+    private func details(_ edits: [Edit], _ body: NSView, _ w: CGFloat, _ h: CGFloat) -> CGSize {
+        let title = "语法检查  ·  \(edits.count) 处"
+        _ = label(recording ? title + "  ·  回车时保存" : title, size: 14, color: .white, in: body, x: 13, y: 10)
+        let close = button("收起", CGRect(x: w - 56, y: 6, width: 49, height: 26), in: body, tint: wash, action: dismiss)
         _ = label("收起", size: 12, color: .white, in: close, x: 10, y: 5)
-        guard !edits.isEmpty, h > 105 else { return NSSize(width: w, height: 39) }
+        guard h > 105 else { return NSSize(width: w, height: 39) }
         _ = label("原文", size: 12, color: soft, in: body, x: 15, y: 38)
         _ = label("建议", size: 12, color: soft, in: body, x: w / 2 + 14, y: 38)
         _ = label("点开看原因", size: 11, color: soft, in: body, x: w - 76, y: 39)

@@ -64,7 +64,7 @@ $(BUILD)/WordHint.icns: InputMethod/Icons/WordHint.png | $(BUILD)
 	done
 	iconutil -c icns $(BUILD)/WordHint.iconset -o $@
 
-# The padding leaves about 13.5 pt of visible artwork in the 18 pt menu icon.
+# Keep the w on an 18 pt square canvas at both menu bar resolutions.
 $(BUILD)/WordHintTemplate.tiff: InputMethod/Icons/WordHintTemplate.png Makefile | $(BUILD)
 	sips -z 18 18 $< --out $(BUILD)/WordHintTemplate.png >/dev/null
 	sips -z 36 36 -s dpiWidth 144 -s dpiHeight 144 $< --out $(BUILD)/WordHintTemplate@2x.png >/dev/null
@@ -96,7 +96,11 @@ test-ime-model: $(BUILD)/im-model
 $(BUILD)/im-live: $(COMMON) Tests/IMSource.swift Tests/FixtureClient.swift Tests/TestDisplay.swift Tests/IMLive.swift | $(BUILD)
 	$(SWIFTC) -O $^ -o $@
 
-.PHONY: test-ime-live test-ime-browser test-ime-recovery test-activity-live
+.PHONY: test-ime-live test-ime-browser test-ime-switch test-ime-recovery test-activity-live test-ime-tab
+test-ime-tab: $(BUILD)/fixture $(BUILD)/im-live
+	$(BUILD)/im-live --offline
+	$(BUILD)/im-live --offline --web
+
 test-activity-live: $(BUILD)/fixture $(BUILD)/im-live
 	$(BUILD)/im-live --activity
 	$(BUILD)/im-live --activity --web
@@ -107,6 +111,9 @@ test-ime-live: $(BUILD)/fixture $(BUILD)/im-live
 
 test-ime-browser: $(BUILD)/browser
 	$< --ime
+
+test-ime-switch: $(BUILD)/browser
+	$< --ime --switch
 
 test-ime-recovery: $(BUILD)/fixture $(BUILD)/im-live
 	$(BUILD)/im-live --drop-signals
