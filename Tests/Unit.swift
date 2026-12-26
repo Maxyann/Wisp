@@ -77,7 +77,7 @@ struct Tests {
             Policy.safe(role: role, subrole: subrole, labels: [label], bundle: Policy.openCode,
                         identifier: id, placeholder: placeholder, expanded: expanded)
         }
-        check(Policy.openCode == "ai.opencode.desktop" && Policy.apps.contains(Policy.openCode)
+        check(Policy.openCode == "ai.opencode.desktop" && Policy.classicApps.contains(Policy.openCode)
               && Policy.tabFilterHosts.contains(Policy.openCode) && !Policy.chromiumHosts.contains(Policy.openCode),
               "OpenCode uses native geometry and a focused Tab filter")
         check(EditorTab.plainTab(48, flags: []) && !EditorTab.plainTab(36, flags: []), "only Tab goes to the filter")
@@ -104,10 +104,10 @@ struct Tests {
         check(Policy.safe(role: "AXTextField", subrole: nil, labels: [], placeholder: "Message")
               && Policy.safe(role: "AXTextField", subrole: nil, labels: [], identifier: "chat-input"),
               "standard single-line editor metadata still works")
-        check(!Policy.apps.contains("com.apple.Terminal") && !Policy.apps.contains("com.googlecode.iterm2"),"terminal output")
+        check(!Policy.classicApps.contains("com.apple.Terminal") && !Policy.classicApps.contains("com.googlecode.iterm2"),"terminal output")
         for bundle in ["com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
                        "net.kovidgoyal.kitty","org.alacritty","com.github.wez.wezterm"] {
-            check(!Policy.apps.contains(bundle) && !Policy.chromiumHosts.contains(bundle),"no terminal host")
+            check(!Policy.classicApps.contains(bundle) && !Policy.chromiumHosts.contains(bundle),"no terminal host")
         }
         for label in ["xterm-helper-textarea","Command prompt","Web Terminal","Shell input","bash","zsh",
                       "Console","tty-input","shellPrompt","CLI","REPL","命令行","终端","終端機","控制台"] {
@@ -132,7 +132,7 @@ struct Tests {
         check(Policy.chromiumHosts.contains("com.openai.codex") && Policy.chromiumHosts.contains("com.google.Chrome")
               && !Policy.chromiumHosts.contains("com.apple.Terminal"), "Chromium geometry hosts")
         for bundle in ["notion.id", "com.anysphere.sand", "com.todesktop.230313mzl4w4u92"] {
-            check(Policy.apps.contains(bundle) && Policy.chromiumHosts.contains(bundle), "desktop host registered")
+            check(Policy.classicApps.contains(bundle) && Policy.chromiumHosts.contains(bundle), "desktop host registered")
         }
         for bundle in [Policy.grokBot, Policy.grokBuild] {
             let prompt = ["tiptap", "ProseMirror", "prompt-editor"]

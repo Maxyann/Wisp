@@ -5,10 +5,40 @@ import Carbon.HIToolbox
 /// editor that is currently blocked in its input method.
 final class TabAvailability {
     private let lock = NSLock()
-    private var available = false
-    var value: Bool {
-        get { lock.withLock { available } }
-        set { lock.withLock { available = newValue } }
+    private var current = Signal.Route.pass
+    private var revision = 0
+    private var deadline: TimeInterval?
+
+    var route: Signal.Route { lock.withLock { current } }
+
+    func update(_ route: Signal.Route, sameField: Bool) {
+        lock.withLock {
+            if !sameField || current != route {
+                revision &+= 1
+                deadline = nil
+            }
+            current = route
+        }
+    }
+
+    // One short-lived, field-bound handoff per probe. No AX on this queue.
+    func probe(now: TimeInterval) -> Signal.Route {
+        lock.withLock {
+            deadline = current == .pass ? nil : now + 0.25
+            return current
+        }
+    }
+
+    func claim(_ route: Signal.Route, now: TimeInterval) -> Int? {
+        lock.withLock {
+            guard current == route, let deadline, now < deadline else { return nil }
+            self.deadline = nil
+            return revision
+        }
+    }
+
+    func valid(_ token: Int) -> Bool {
+        lock.withLock { revision == token }
     }
 }
 
@@ -20,32 +50,53 @@ extension Signal {
         return (list as! [TISInputSource]).first
     }
 
-    // Exactly one assistant per user. No payload is accepted from any process.
+    // Exactly one assistant per user. Only a located Tab accepts geometry.
     static var receive: ((Signal) -> Void)?
+    private static var receiveCaret: ((InputCaret) -> Void)?
     private static let inbox = DispatchQueue(label: "Wisp.signals", qos: .userInteractive)
     private static var tabReady: TabAvailability?
-    static func listen(availability: TabAvailability, _ action: @escaping (Signal) -> Void) -> CFMessagePort? {
-        guard let port = CFMessagePortCreateLocal(nil, name, { _, id, data, _ in
-            guard data == nil || CFDataGetLength(data) == 0 else { return nil }
+    static func listen(availability: TabAvailability, endpoint: CFString = name, locate: ((InputCaret) -> Void)? = nil,
+                       _ action: @escaping (Signal) -> Void) -> CFMessagePort? {
+        guard let port = CFMessagePortCreateLocal(nil, endpoint, { _, id, data, _ in
+            let length = data.map(CFDataGetLength) ?? 0
+            guard let ready = Signal.tabReady, length == 0 || id == Signal.locatedTab else { return nil }
             // The host may be waiting for IMK. Only consult cached metadata
             // here. The subsequent one-way signal revalidates the actual field.
             if id == Signal.tabProbe {
-                return Unmanaged.passRetained(Data([Signal.tabReady?.value == true ? 1 : 0]) as CFData)
+                let route = ready.probe(now: ProcessInfo.processInfo.systemUptime)
+                return Unmanaged.passRetained(Data([route.rawValue]) as CFData)
             }
-            if let signal = Signal(rawValue: id) {
+            if id == Signal.locatedTab || id == Signal.tab.rawValue {
+                let located = id == Signal.locatedTab
+                guard length == (located ? InputCaret.packetSize : 0) else { return nil }
+                let caret = located ? data.flatMap { InputCaret(packet: $0 as Data) } : nil
+                guard !located || caret != nil,
+                      let token = ready.claim(located ? .locate : .ready, now: ProcessInfo.processInfo.systemUptime)
+                else { return nil }
+                DispatchQueue.main.async {
+                    guard ready.valid(token) else { return }
+                    if let caret { Signal.receiveCaret?(caret) }
+                    else { Signal.receive?(.tab) }
+                }
+            } else if let signal = Signal(rawValue: id) {
                 DispatchQueue.main.async { Signal.receive?(signal) }
             }
             return nil
         }, nil, nil) else { return nil }
         inbox.sync { tabReady = availability }
         receive = action
+        receiveCaret = locate
         CFMessagePortSetDispatchQueue(port, inbox)
         return port
     }
     static func stopListening(_ port: CFMessagePort) {
         CFMessagePortInvalidate(port)
         receive = nil
-        inbox.sync { tabReady = nil }
+        receiveCaret = nil
+        inbox.sync {
+            tabReady?.update(.pass, sameField: false)
+            tabReady = nil
+        }
     }
 }
 
@@ -84,8 +135,21 @@ final class Assistant {
         panel.dismiss = { [weak assistant] in assistant?.closeHint() }
         // Keep the active app's accessibility bridge warm across navigation.
         // The reader releases it on app/source change and when we stop.
-        guard let port = Signal.listen(availability: assistant.availability, assistant.handle) else { return nil }
+        guard let port = Signal.listen(availability: assistant.availability, locate: { caret in
+            assistant.handleLocatedTab(caret, reader: reader)
+        }, { signal in
+            if signal != .activate { reader.clearCaret() }
+            assistant.handle(signal)
+        }) else { return nil }
+        // Refresh the cached Tab route immediately on an app switch. The
+        // regular poll still handles clients that omit focus notifications.
+        let workspace = NSWorkspace.shared.notificationCenter
+        let activation = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                               object: nil, queue: .main) { [weak assistant] _ in
+            assistant?.prime()
+        }
         return {
+            workspace.removeObserver(activation)
             Signal.stopListening(port)
             assistant.stop()
             reader.releaseBrowser()
@@ -108,8 +172,11 @@ final class Assistant {
     private var baseline: Capture? {
         didSet {
             observation.watch(baseline?.field)
-            editorTab.watch(canTab ? baseline?.tabFilterPID : nil)
-            availability.value = canTab && baseline?.tabFilterPID == nil
+            let filtered = editorTab.watch(canTab ? baseline?.tabFilterPID : nil)
+            let usable = canTab && !filtered
+            let route: Signal.Route = baseline?.nativePosition == nil ? .ready : .locate
+            let same = oldValue?.field == baseline?.field && oldValue?.nativePosition == baseline?.nativePosition
+            availability.update(usable ? route : .pass, sameField: same)
         }
     }
     // A Tab may inspect a pre-existing field. It must never count as a
@@ -156,6 +223,11 @@ final class Assistant {
     var canTab: Bool {
         guard let baseline else { return false }
         return !baseline.composing && baseline.cursor > 0 && baseline.count > 0
+    }
+
+    func handleLocatedTab(_ caret: InputCaret, reader: FocusReader) {
+        guard availability.route == .locate, reader.locate(caret, in: baseline) else { return }
+        handle(.tab)
     }
 
     // Recheck the live control on Tab. An OpenCode completion list or shell
@@ -359,7 +431,9 @@ final class Assistant {
         activity?.edit()
         let previous = baseline
         guard let c = read(false), !c.composing, c.cursor > 0,
-              previous.map({ CFEqual($0.field, c.field) }) ?? true else { reset(); return }
+              previous.map({ CFEqual($0.field, c.field) }) ?? true,
+              previous?.nativePosition == nil || (previous?.sameTextPosition(c) == true && c.caret.height > 0)
+        else { reset(); return }
         baseline = c
         snapshot = c
         awaitingCaret = true

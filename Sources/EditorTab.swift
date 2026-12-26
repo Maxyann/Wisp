@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Handle plain Tab before a Chromium page or OpenCode shortcut can consume it.
+/// Handle plain Tab before a web editor or a chat shortcut can consume it.
 /// Scope the filter to the process owning the verified foreground editor.
 /// Never request a session-wide tap or read character data.
 final class EditorTab {
@@ -25,10 +25,16 @@ final class EditorTab {
         pid = nil
     }
 
-    func watch(_ target: pid_t?) {
-        guard target != pid else { return }
+    func watch(_ target: pid_t?) -> Bool {
+        guard target != pid else {
+            guard let port, CFMachPortIsValid(port) else { return false }
+            return CGEvent.tapIsEnabled(tap: port)
+        }
         stop()
-        guard let target, target > 0, target != getpid() else { return }
+        guard let target, target > 0, target != getpid() else { return false }
+        // If a host refuses the filter, leave IMK available and avoid
+        // retrying every poll until the user leaves this editor.
+        pid = target
         let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
         guard let tap = CGEvent.tapCreateForPid(pid: target, place: .headInsertEventTap,
                   options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
@@ -44,10 +50,10 @@ final class EditorTab {
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
             return filter.pressed() ? nil : pass
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
-              let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
-        pid = target
+              let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return false }
         port = tap
         source = runSource
         CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+        return true
     }
 }

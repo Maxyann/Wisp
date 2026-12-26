@@ -92,19 +92,22 @@ To compare settings, stop Wisp and restart with different options. For example, 
 
 ## What Wisp can see
 
-- The input method signals activation, editing, Tab, plain Enter and dismissal. It passes no key codes or text to the assistant. The assistant uses macOS Accessibility to verify the focused editor and caret in [supported apps](Sources/Focus.swift).
+- With Wisp selected, the assistant [recognizes editors automatically](Sources/EditorSupport.swift). New apps need no registration. Standard multiline editors, clearly identified single-line composers and closed chat combo boxes can qualify. Ordinary form fields, open pickers and unsupported controls keep their usual Tab behavior.
+- The assistant uses macOS Accessibility to verify focus, editability, selection and length. It requests only [bounded ranges](Sources/Focus.swift) of plain or attributed text. If only the caret geometry is missing, Tab can ask InputMethodKit for the process ID, insertion offset and rectangle. The assistant checks them against the current editor again. The input method passes no key codes or draft text to the assistant.
 - **OpenCode Desktop** exposes the chat prompt as a combo box with the identifier `prompt` in version 2.6.4. Use Tab after an English prefix, a pinyin clue with an apostrophe, or a space for sentence review. An empty prompt, the `/` command menu, the `@` file picker and `!` shell mode keep their native Tab behavior.
-- In OpenCode and Chromium apps, Wisp filters plain Tab only within the process that owns the verified editor while Wisp is selected. It checks focus again on Tab and leaves modified shortcuts to the app. It never reads event characters or stores key codes. Leaving the editor or switching input sources removes the filter.
-- Codex, Grok Bot and Grok Build can recreate an editor as a chat loads. After Tab, Wisp temporarily keeps the eligible text in memory for a local comparison. It can reconnect once within 0.8 seconds of the request if the window, control type, bounds, caret position and full text match. Switching input sources pauses hints. Check with `./wisp status`.
-- The input-source mode skips oversized fields and requires a verified line range in the Notion desktop app. It filters recognized password, search, address, and terminal controls. Mislabelled fields and sensitive prose can evade these checks. Wisp never reads the clipboard. Optional history uses the same eligibility checks as hints.
+- In OpenCode, recognized Electron and Chromium apps, and certain rich text editors, Wisp filters plain Tab only within the process that owns the verified editor while Wisp is selected. It checks focus again on Tab and leaves modified shortcuts to the app. It never reads event characters or stores key codes. Leaving the editor or switching input sources removes the filter.
+- Codex, Grok Bot, Grok Build and other apps using ProseMirror can recreate an editor as a chat loads. After Tab, Wisp temporarily keeps the eligible text in memory for a local comparison. It can reconnect once within 0.8 seconds of the request if the window, control type, bounds, caret position and full text match. Switching input sources pauses hints. Check with `./wisp status`.
+- The input-source mode skips oversized fields and requires a verified line range in the Notion desktop app. It skips recognized terminals, password managers and remote desktop apps, along with password, search, address, and embedded terminal controls. Mislabelled fields and sensitive prose can evade these checks. Wisp never reads the clipboard. When enabled, history uses the same eligibility checks in newly detected editors and saves locally only on plain Enter.
 - [Pi requests](Sources/Pi.swift) run in a fresh temporary directory with tools, extensions, MCP, context files, and session saving disabled. Text goes over standard input. Inference still uses the network. Stopping Wisp cannot retract requests already sent.
 - Some web and desktop editors expose incomplete accessibility data. Wisp may skip a hint if it cannot verify the field or caret. Wisp verifies the field immediately on Tab. Network and editor delays can push total latency past two seconds. Model answers can be wrong or empty.
 
-The legacy `./wisp start --send-to-pi` command runs a separate, word-only overlay. It sends a limited sentence fragment and **does not pause when you switch input sources**. Stop it with `./wisp stop` before using the input-source mode.
+The legacy `./wisp start --send-to-pi` command keeps its original app list and runs a separate, word-only overlay. It sends a limited sentence fragment and **does not pause when you switch input sources**. Stop it with `./wisp stop` before using the input-source mode.
 
 ## Development
 
-Run `make test` for offline checks. The GUI tests below use synthetic text. Only `test-ime-tab` uses offline replies. The other commands call the live model. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
+Run `make test` for offline checks of editor detection, sensitive controls, caret fallback and hint behavior. With existing Accessibility access, `make test-ime-compat` also checks a windowless AppKit editor in a separate process and sends synthetic Tab messages through an isolated local port. It leaves the running assistant and input source alone.
+
+The GUI tests below use synthetic text. Only `test-ime-tab` uses offline replies. The other commands call the live model. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
 
 | Command | What it checks |
 | --- | --- |

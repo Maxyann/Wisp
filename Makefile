@@ -28,12 +28,19 @@ $(BUILD)/fixture: Tests/Fixture.swift | $(BUILD)
 $(BUILD)/chain: $(COMMON) Tests/FixtureClient.swift Tests/Samples.swift Tests/TestDisplay.swift Tests/EndToEnd.swift | $(BUILD)
 	$(SWIFTC) -O $^ -o $@
 
-$(BUILD)/im-unit: $(COMMON) Tests/IMUnit.swift Tests/ActivityTests.swift | $(BUILD)
+$(BUILD)/im-unit: $(COMMON) Tests/IMUnit.swift Tests/ActivityTests.swift Tests/EditorTests.swift | $(BUILD)
 	$(SWIFTC) $^ -o $@
 
 test: $(BUILD)/unit $(BUILD)/im-unit
 	$(BUILD)/unit
 	$(BUILD)/im-unit
+
+$(BUILD)/im-compat: $(COMMON) Tests/Compatibility.swift | $(BUILD)
+	$(SWIFTC) $^ -o $@
+
+.PHONY: test-ime-compat
+test-ime-compat: $(BUILD)/im-compat
+	$<
 
 test-live: $(BUILD)/fixture $(BUILD)/chain
 	$(BUILD)/chain

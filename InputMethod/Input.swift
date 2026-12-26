@@ -8,21 +8,41 @@ final class WordHintController: IMKInputController {
     private static var port: CFMessagePort?
     private var consumedTab = false
 
-    private static func send(_ event: Signal) -> Bool {
+    private static func connection() -> CFMessagePort? {
         if port.map(CFMessagePortIsValid) != true {
             port = CFMessagePortCreateRemote(nil, Signal.name)
         }
-        guard let port else { return false }
-        if event == .tab {
-            // Fail open if the helper is absent or busy. A delayed probe
-            // cannot trigger a hint after the host has handled a native Tab.
-            var reply: Unmanaged<CFData>?
-            let status = CFMessagePortSendRequest(port, Signal.tabProbe, nil, 0, 0.05,
-                                                  CFRunLoopMode.defaultMode.rawValue, &reply)
-            let ready = reply?.takeRetainedValue() as Data?
-            guard status == kCFMessagePortSuccess, ready == Data([1]) else { return false }
+        return port
+    }
+
+    private static func send(_ event: Signal) -> Bool {
+        guard let target = connection() else { return false }
+        return CFMessagePortSendRequest(target, event.rawValue, nil, event == .tab ? 0.005 : 0,
+                                        0, nil, nil) == kCFMessagePortSuccess
+    }
+
+    private func handleTab(_ sender: Any?) -> Bool {
+        let route = Self.queue.sync { Self.connection().map(Signal.probe) ?? .pass }
+        switch route {
+        case .pass: return false
+        case .ready: return Self.queue.sync { Self.send(.tab) }
+        case .locate:
+            // Only query the active IMK client when the helper verified the
+            // field and its bounded range, but AX could not locate the caret.
+            guard let client = sender as? IMKTextInput,
+                  let app = NSWorkspace.shared.frontmostApplication, app.isActive,
+                  let bundle = app.bundleIdentifier, client.bundleIdentifier() == bundle,
+                  let top = NSScreen.screens.first?.frame.maxY,
+                  let caret = InputCaret.locate(pid: app.processIdentifier, selection: client.selectedRange(),
+                                               marked: client.markedRange(), screenTop: top, firstRect: {
+                      client.firstRect(forCharacterRange: $0, actualRange: &$1)
+                  }), app.isActive, !IsSecureEventInputEnabled() else { return false }
+            return Self.queue.sync {
+                guard let target = Self.port, CFMessagePortIsValid(target) else { return false }
+                return CFMessagePortSendRequest(target, Signal.locatedTab, caret.packet as CFData,
+                                                0.005, 0, nil, nil) == kCFMessagePortSuccess
+            }
         }
-        return CFMessagePortSendRequest(port, event.rawValue, nil, 0, 0, nil, nil) == kCFMessagePortSuccess
     }
     private func signal(_ event: Signal) {
         Self.queue.async { _ = Self.send(event) }
@@ -41,7 +61,7 @@ final class WordHintController: IMKInputController {
         let key = Signal.keyDown(event.keyCode, flags: event.modifierFlags,
                                  repeated: false, secure: IsSecureEventInputEnabled())
         if key == .tab {
-            if !event.isARepeat { consumedTab = Self.queue.sync { Self.send(.tab) } }
+            if !event.isARepeat { consumedTab = handleTab(sender) }
             return consumedTab
         }
         consumedTab = false

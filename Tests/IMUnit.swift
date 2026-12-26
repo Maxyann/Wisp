@@ -146,7 +146,8 @@ final class Delayed: Inference {
                 current = prompt(text)
                 chat.handle(.edit)
                 let before = reads
-                check(visible == Card() && chat.canTab && !chat.availability.value, "one Tab route in OpenCode")
+                check(visible == Card() && chat.canTab && chat.availability.route == .ready,
+                      "an unavailable process filter leaves IMK available for this synthetic editor")
                 check(chat.handleEditorTab() && reads == before && engine.calls.count == index,
                       "the foreground Tab callback only checks metadata")
                 wait(0.04)
@@ -492,7 +493,7 @@ final class Delayed: Inference {
         agent.tick()
         check(screen == Card() && model.calls.count == beforeCold + 2, "edit while waiting for geometry cancels Tab")
         agent.stop()
-        do { try testActivity() } catch { print("FAIL activity:", error); exit(1) }
+        do { try testActivity(); try testEditors() } catch { print("FAIL:", error); exit(1) }
         print("PASS", assertions, "input method checks")
     }
 }
