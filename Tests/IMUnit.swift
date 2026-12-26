@@ -121,7 +121,66 @@ final class Delayed: Inference {
         }
         func metadata(_ value: Capture) -> Capture {
             Capture(field: value.field, count: value.count, cursor: value.cursor, before: "", after: "",
-                    caret: value.caret, metadataOnly: true, composing: value.composing, composer: value.composer)
+                    caret: value.caret, metadataOnly: true, composing: value.composing, composer: value.composer,
+                    tabFilterPID: value.tabFilterPID)
+        }
+
+        // Replay a native OpenCode prompt without attaching a keyboard filter
+        // to another process. Menu and shell controls fail the reader's policy.
+        do {
+            func prompt(_ text: String, _ field: AXUIElement? = nil) -> Capture {
+                var c = sample(text, field)
+                c.tabFilterPID = getpid()
+                return c
+            }
+            var current: Capture? = prompt("")
+            var visible: Card?
+            var reads = 0
+            let engine = Delayed()
+            let chat = Assistant(read: { full in
+                if full { reads += 1; return current }
+                return current.map(metadata)
+            }, engine: engine, display: { state, _ in visible = state })
+            check(visible == Card() && !chat.canTab && !chat.handleEditorTab(), "empty prompt keeps native Tab")
+            for (index, text) in ["你好🙂\nI want to opti", "We need to youhua'", "First. She go home. "].enumerated() {
+                current = prompt(text)
+                chat.handle(.edit)
+                let before = reads
+                check(visible == Card() && chat.canTab && !chat.availability.value, "one Tab route in OpenCode")
+                check(chat.handleEditorTab() && reads == before && engine.calls.count == index,
+                      "the foreground Tab callback only checks metadata")
+                wait(0.04)
+                check(engine.calls.count == index + 1, "one request per OpenCode Tab")
+                let call = engine.calls[index]
+                if index == 2 {
+                    check(call.0 == Review.payload("She go home.") && call.1 == Review.instructions,
+                          "OpenCode reviews only the current sentence")
+                    call.2(Data(#"{"edits":[{"from":"She go","to":"She goes","why":"第三人称单数。"}]}"#.utf8))
+                    if case .results(let edits) = visible?.check {
+                        check(edits.first?.to == "She goes", "OpenCode review result")
+                    } else { check(false, "OpenCode review missing") }
+                } else {
+                    check(call.1 == Hint.instructions && visible?.pinyin == (index == 1), "OpenCode word mode")
+                    call.2(Data(#"{"han":"优化","words":["optimize"]}"#.utf8))
+                    check(visible?.words == ["optimize"], "OpenCode word result")
+                }
+            }
+            current = prompt("opti")
+            chat.handle(.edit)
+            let before = reads
+            current = prompt("opti", second)
+            check(!chat.handleEditorTab(), "different editor keeps Tab")
+            current = nil
+            check(!chat.handleEditorTab() && reads == before, "native menu or shell keeps Tab without draft reads")
+            chat.tick()
+            check(visible == nil && !chat.canTab, "hide when leaving the OpenCode prompt")
+            current = prompt("opti")
+            chat.tick()
+            check(chat.handleEditorTab(), "prompt recovers after menu closes")
+            current = nil
+            wait(0.06)
+            check(reads == before && engine.calls.count == 3 && visible == nil, "focus loss cancels queued Tab")
+            chat.stop()
         }
 
         // Mirror the reader's same-field binding, including temporary AX failures.

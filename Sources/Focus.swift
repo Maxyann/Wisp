@@ -21,7 +21,7 @@ struct Capture {
     var metadataOnly = false
     var composing = false
     var composer: Composer?
-    var chromiumPID: pid_t?
+    var tabFilterPID: pid_t?
 
     var waitingForCaret: Bool { !composing && metadataOnly && count > 0 && caret == .zero }
 
@@ -38,13 +38,16 @@ enum Policy {
     static let notion = "notion.id"
     static let grokBot = "com.anysphere.sand"
     static let grokBuild = "com.todesktop.230313mzl4w4u92"
+    static let openCode = "ai.opencode.desktop"
     static let chromiumHosts: Set<String> = [
         "com.google.Chrome", "com.openai.codex", "com.microsoft.edgemac", "com.brave.Browser",
         "com.microsoft.VSCode", grokBuild, grokBot, notion, "com.tinyspeck.slackmacgap"
     ]
-    static let apps = chromiumHosts.union([
+    // OpenCode has its own Tab shortcuts but uses native AX geometry.
+    static let tabFilterHosts = chromiumHosts.union([openCode])
+    static let apps = tabFilterHosts.union([
         "com.apple.TextEdit", "com.apple.Safari", "com.openai.chat", "com.apple.Notes",
-        "org.mozilla.firefox", "ai.opencode.desktop", "com.earendil.pi-roam",
+        "org.mozilla.firefox", "com.earendil.pi-roam",
         "com.apple.mail", "com.apple.MobileSMS"
     ])
     static let singleLineLabels = ["message", "composer", "comment", "reply", "chat-input", "chatinput",
@@ -77,9 +80,28 @@ enum Policy {
               span.length == count - span.location else { return nil }
         return span
     }
-    static func safe(role: String, subrole: String?, labels: [String]) -> Bool {
-        guard role == kAXTextAreaRole || role == kAXTextFieldRole,
+    static func editorRole(_ role: String, bundle: String?) -> Bool {
+        // OpenCode exposes its prompt as a combo box and its shell as a text area.
+        if bundle == openCode { return role == kAXComboBoxRole }
+        return role == kAXTextAreaRole || role == kAXTextFieldRole
+    }
+
+    static func openCodePrompt(role: String, identifier: String?, expanded: Bool?) -> Bool {
+        role == kAXComboBoxRole && identifier == "prompt" && expanded == false
+    }
+
+    static func safe(role: String, subrole: String?, labels: [String], bundle: String? = nil,
+                     identifier: String? = nil, placeholder: String? = nil, expanded: Bool? = nil) -> Bool {
+        guard editorRole(role, bundle: bundle),
               subrole == nil || subrole == "" || subrole == role else { return false }
+        var labels = labels
+        if let identifier { labels.append(identifier) }
+        if bundle == openCode && !openCodePrompt(role: role, identifier: identifier, expanded: expanded) { return false }
+        // The blank prompt advertises slash commands. Exempt only that exact
+        // placeholder, keeping the title, description and all other labels checked.
+        if let placeholder, bundle != openCode || placeholder != "Ask anything, / for commands, @ for context…" {
+            labels.append(placeholder)
+        }
         if role == kAXTextFieldRole {
             guard labels.contains(where: { label in singleLineLabels.contains { label.lowercased().contains($0) } })
             else { return false }
@@ -230,7 +252,7 @@ final class FocusReader {
             result = readFront(pid: pid, includeText: true, bundle: bundle, allowPendingCaret: isChromium,
                                expected: expected)
         }
-        if draft && isChromium { result?.chromiumPID = pid }
+        if draft && Policy.tabFilterHosts.contains(bundle) { result?.tabFilterPID = pid }
         baselineField = result?.field
         if isChromium, (reason == "no-focus" || reason == "caret" || reason == "empty"),
            front.isActive, !IsSecureEventInputEnabled() {
@@ -270,7 +292,7 @@ final class FocusReader {
         if let expected, !CFEqual(expected,field) { return skip("focus-changed") }
         AXUIElementSetMessagingTimeout(field, 0.08)
         let role = AX.attr(field, kAXRoleAttribute) as? String ?? ""
-        guard role == kAXTextAreaRole || role == kAXTextFieldRole else { return skip("role") }
+        guard Policy.editorRole(role, bundle: bundle) else { return skip("role") }
         // A timeout while identifying the field cannot be treated as an
         // absent search, secure or embedded-terminal label.
         var reliable = true
@@ -299,8 +321,10 @@ final class FocusReader {
         // Accessible name and class metadata of this control only. Do not
         // follow AXTitleUIElement or inspect parents, children or sibling fields.
         let domID = metadata("AXDOMIdentifier") as? String
-        let identifiers = [kAXIdentifierAttribute, kAXPlaceholderValueAttribute,
-                           "AXARIARole", "AXRoleDescription", "AXDOMInputType", "AXAutocomplete",
+        let identifier = metadata(kAXIdentifierAttribute) as? String
+        let placeholder = metadata(kAXPlaceholderValueAttribute) as? String
+        let expanded = bundle == Policy.openCode ? metadata(kAXExpandedAttribute) as? Bool : nil
+        let identifiers = ["AXARIARole", "AXRoleDescription", "AXDOMInputType", "AXAutocomplete",
                            kAXTitleAttribute, kAXDescriptionAttribute]
             .compactMap { metadata($0) as? String }
         let classes = (metadata("AXDOMClassList") as? [String] ?? []).filter {
@@ -308,7 +332,8 @@ final class FocusReader {
             !$0.hasPrefix("text-token-") && !$0.hasPrefix("bg-token-") && !$0.hasPrefix("border-token-")
         }
         let labels = identifiers + classes + [domID].compactMap { $0 }
-        guard reliable, Policy.safe(role: role, subrole: subrole, labels: labels),
+        guard reliable, Policy.safe(role: role, subrole: subrole, labels: labels, bundle: bundle,
+                                    identifier: identifier, placeholder: placeholder, expanded: expanded),
               Policy.acceptsEditor(bundle: bundle, role: role, classes: classes) else { return skip("unsafe") }
         if let marked = AX.unpack(metadata("AXMarkedTextRange"), .cfRange, CFRange()),
            marked.length > 0 {
@@ -372,9 +397,18 @@ final class FocusReader {
         }
         let left = cursor - request.location
         var text = ""
-        if request.length > 0 {
+        // Check again around the range read. OpenCode may switch modes in
+        // place, so the window and the original element alone are insufficient.
+        func stillFocused() -> Bool {
             guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  let now = AX.focused(app), CFEqual(now, field) else { return skip("focus-changed") }
+                  let now = AX.focused(app), CFEqual(now, field) else { return false }
+            guard bundle == Policy.openCode else { return true }
+            return Policy.openCodePrompt(role: AX.attr(field, kAXRoleAttribute) as? String ?? "",
+                                         identifier: AX.attr(field, kAXIdentifierAttribute) as? String,
+                                         expanded: AX.attr(field, kAXExpandedAttribute) as? Bool)
+        }
+        if request.length > 0 {
+            guard stillFocused() else { return skip("focus-changed") }
             rangeReads += 1
             maxRange = max(maxRange, request.length)
             guard let s = AX.parameter(field, kAXStringForRangeParameterizedAttribute, request) as? String,
@@ -383,8 +417,7 @@ final class FocusReader {
         }
         guard !IsSecureEventInputEnabled(), let check = AX.range(field), check.location == cursor, check.length == 0,
               AX.attr(field, kAXNumberOfCharactersAttribute) as? Int == count,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let focused = AX.focused(app), CFEqual(focused, field),
+              stillFocused(),
               AX.attr(field, kAXFocusedAttribute) as? Bool == true else { return skip("changed") }
         if let line {
             guard let current = AX.line(field, at: cursor, count: count), current.location == line.location,

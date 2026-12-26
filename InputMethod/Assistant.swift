@@ -103,24 +103,13 @@ final class Assistant {
     private lazy var observation = FieldObservation { [weak self] value in
         if value { self?.tick() }
     }
-    private lazy var browserTab = ChromiumTab { [weak self] in
-        guard let self, let prior = self.baseline, let pid = prior.chromiumPID,
-              let current = self.read(false), current.chromiumPID == pid,
-              CFEqual(prior.field, current.field), current.cursor > 0, !current.composing else { return false }
-        // Release the host's event stream before reading text or starting Pi.
-        let token = self.generation
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.handle(.tab)
-        }
-        return true
-    }
+    private lazy var editorTab = EditorTab { [weak self] in self?.handleEditorTab() ?? false }
     let availability = TabAvailability()
     private var baseline: Capture? {
         didSet {
             observation.watch(baseline?.field)
-            browserTab.watch(canTab ? baseline?.chromiumPID : nil)
-            availability.value = canTab && baseline?.chromiumPID == nil
+            editorTab.watch(canTab ? baseline?.tabFilterPID : nil)
+            availability.value = canTab && baseline?.tabFilterPID == nil
         }
     }
     // A Tab may inspect a pre-existing field. It must never count as a
@@ -167,6 +156,21 @@ final class Assistant {
     var canTab: Bool {
         guard let baseline else { return false }
         return !baseline.composing && baseline.cursor > 0 && baseline.count > 0
+    }
+
+    // Recheck the live control on Tab. An OpenCode completion list or shell
+    // can have taken focus since the last poll, even within the same process.
+    func handleEditorTab() -> Bool {
+        guard let prior = baseline, let pid = prior.tabFilterPID,
+              let current = read(false), current.tabFilterPID == pid,
+              CFEqual(prior.field, current.field), current.cursor > 0, !current.composing else { return false }
+        // Release the host's event stream before reading text or starting Pi.
+        let token = generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.handle(.tab)
+        }
+        return true
     }
 
     private func status(_ c: Capture?) {

@@ -1,10 +1,10 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Chromium dispatches Tab to the page even when IMK returns true. Filter
-/// only in the single process owning a verified Wisp editor, before the page
-/// changes focus. Never request a session-wide tap or read character data.
-final class ChromiumTab {
+/// Handle plain Tab before a Chromium page or OpenCode shortcut can consume it.
+/// Scope the filter to the process owning the verified foreground editor.
+/// Never request a session-wide tap or read character data.
+final class EditorTab {
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
     private var pid: pid_t?
@@ -12,6 +12,10 @@ final class ChromiumTab {
 
     init(pressed: @escaping () -> Bool) { self.pressed = pressed }
     deinit { stop() }
+
+    static func plainTab(_ key: Int64, flags: CGEventFlags) -> Bool {
+        key == kVK_Tab && flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty
+    }
 
     private func stop() {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -24,18 +28,17 @@ final class ChromiumTab {
     func watch(_ target: pid_t?) {
         guard target != pid else { return }
         stop()
-        guard let target, target > 0 else { return }
+        guard let target, target > 0, target != getpid() else { return }
         let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
         guard let tap = CGEvent.tapCreateForPid(pid: target, place: .headInsertEventTap,
                   options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
             let pass = Unmanaged.passUnretained(event)
             guard let context else { return pass }
-            let filter = Unmanaged<ChromiumTab>.fromOpaque(context).takeUnretainedValue()
+            let filter = Unmanaged<EditorTab>.fromOpaque(context).takeUnretainedValue()
             if type == .tapDisabledByTimeout, let port = filter.port {
                 CGEvent.tapEnable(tap: port, enable: true)
             }
-            guard type == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == kVK_Tab,
-                  event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty,
+            guard type == .keyDown, EditorTab.plainTab(event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags),
                   !IsSecureEventInputEnabled(), Signal.selected,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == filter.pid else { return pass }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }

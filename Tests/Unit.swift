@@ -69,6 +69,41 @@ struct Tests {
         for name in ["AXTextField","AXGroup","AXWebArea","AXStaticText","AXComboBox"] {
             check(!Policy.safe(role:name,subrole:nil,labels:[]),"non-editor")
         }
+        // OpenCode Desktop 2.6.4 exposes the chat prompt, its suggestion
+        // lists and shell mode as different native accessibility controls.
+        let promptHelp = "Ask anything, / for commands, @ for context…"
+        func openCodePrompt(_ role: String = "AXComboBox", id: String? = "prompt", expanded: Bool? = false,
+                            subrole: String? = nil, placeholder: String? = nil, label: String = "Prompt") -> Bool {
+            Policy.safe(role: role, subrole: subrole, labels: [label], bundle: Policy.openCode,
+                        identifier: id, placeholder: placeholder, expanded: expanded)
+        }
+        check(Policy.openCode == "ai.opencode.desktop" && Policy.apps.contains(Policy.openCode)
+              && Policy.tabFilterHosts.contains(Policy.openCode) && !Policy.chromiumHosts.contains(Policy.openCode),
+              "OpenCode uses native geometry and a focused Tab filter")
+        check(EditorTab.plainTab(48, flags: []) && !EditorTab.plainTab(36, flags: []), "only Tab goes to the filter")
+        for modifier: CGEventFlags in [.maskCommand, .maskControl, .maskShift, .maskAlternate, .maskSecondaryFn] {
+            check(!EditorTab.plainTab(48, flags: modifier), "modified Tab stays native")
+        }
+        check(openCodePrompt(placeholder: promptHelp) && openCodePrompt(), "empty and populated OpenCode prompt")
+        for id in [nil, "", "search", "other-prompt", "terminal", "model-picker"] {
+            check(!openCodePrompt(id: id), "require exact OpenCode prompt identifier")
+        }
+        for role in ["AXTextArea", "AXTextField", "AXStaticText", "AXList", "AXGroup"] {
+            check(!openCodePrompt(role), "OpenCode shell, unrelated input and completion menu excluded")
+        }
+        check(!openCodePrompt(expanded: true) && !openCodePrompt(expanded: nil), "require closed completion list")
+        check(!openCodePrompt(subrole: "AXSecureTextField"), "OpenCode protected subrole")
+        for unsafe in ["Password", "Search", "Shell input", "Command prompt", "终端", "API key"] {
+            check(!openCodePrompt(placeholder: promptHelp, label: unsafe), "prompt help never overrides unsafe label")
+            check(!openCodePrompt(placeholder: unsafe), "unsafe OpenCode placeholder")
+        }
+        check(!Policy.safe(role: "AXComboBox", subrole: nil, labels: ["Prompt"], bundle: "com.apple.Safari",
+                           identifier: "prompt", expanded: false), "no generic combo box access")
+        check(!Policy.safe(role: "AXTextArea", subrole: nil, labels: [], placeholder: promptHelp),
+              "slash command placeholder exception confined to OpenCode")
+        check(Policy.safe(role: "AXTextField", subrole: nil, labels: [], placeholder: "Message")
+              && Policy.safe(role: "AXTextField", subrole: nil, labels: [], identifier: "chat-input"),
+              "standard single-line editor metadata still works")
         check(!Policy.apps.contains("com.apple.Terminal") && !Policy.apps.contains("com.googlecode.iterm2"),"terminal output")
         for bundle in ["com.apple.Terminal","com.googlecode.iterm2","com.mitchellh.ghostty","dev.warp.Warp-Stable",
                        "net.kovidgoyal.kitty","org.alacritty","com.github.wez.wezterm"] {
