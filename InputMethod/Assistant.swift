@@ -319,18 +319,27 @@ final class Assistant {
         }
     }
 
-    private func beginEdit(_ initial: Capture?) {
+    private func beginEdit(_ initial: Capture?, observed: Bool = false) {
+        let previous = entryDraft
         let changed = initial.map { baseline?.sameTextPosition($0) == false } ?? false
         clear()
         baseline = initial
         status(initial)
         guard activity?.save != nil, let initial, !initial.composing else { return }
+        // Only an observed clear can precede a pending Return. A directly
+        // reported deletion must still disarm the old draft.
+        if observed && initial.count == 0 {
+            rememberReturn(initial, after: previous)
+            return
+        }
         if !initial.metadataOnly, initial.caret.height > 0, Draft.allowed(initial.before + initial.after) {
             historyDraft = initial
         }
         if initial.metadataOnly || !changed || initial.count == 0 {
             prepareEntry(initial, changed: changed)
         }
+        // A late edit signal can already see the paragraph added by Return.
+        if let historyDraft { rememberReturn(historyDraft, after: previous) }
     }
 
     private func prepareEntry(_ initial: Capture, changed: Bool) {
@@ -350,10 +359,13 @@ final class Assistant {
     private func sample(_ field: AXUIElement) {
         // An unverified edit must never fall back to the preceding draft when
         // the host subsequently clears its input on Return.
+        let previous = entryDraft
         historyDraft = nil
+        beforeReturn = nil
         guard let c = read(true), CFEqual(c.field, field), !c.composing, !c.metadataOnly,
               c.caret.height > 0, Draft.allowed(c.before + c.after) else { return }
         historyDraft = c
+        rememberReturn(c, after: previous)
     }
 
     private func returnEffect(_ live: Capture, on draft: Capture) -> Bool {
@@ -366,14 +378,11 @@ final class Assistant {
             || (draft.after.isEmpty && current == text + "\n\n")
     }
 
-    private func observedEdit(_ change: Capture) {
-        let previous = entryDraft
-        beginEdit(change)
-        // Retain a short-lived fallback only for an observed newline or clear.
-        // A new IMK edit, dismissal or focus change invalidates it immediately.
-        guard activity?.save != nil, let previous, !previous.metadataOnly,
-              CFEqual(previous.field, change.field),
-              returnEffect(historyDraft ?? change, on: previous) else { return }
+    // A delayed resample can race the same Return as an AX notification.
+    // Keep the exact verified draft, never strip newlines from arbitrary text.
+    private func rememberReturn(_ change: Capture, after previous: Capture?) {
+        guard let previous, CFEqual(previous.field, change.field),
+              returnEffect(change, on: previous) else { return }
         beforeReturn = (previous, ProcessInfo.processInfo.systemUptime + 0.2)
     }
 
@@ -460,7 +469,7 @@ final class Assistant {
         let previous = baseline
         let now = read(false)
         if let previous, let now, CFEqual(previous.field, now.field), !previous.composing && !now.composing {
-            if now.count != previous.count { observedEdit(now); return }
+            if now.count != previous.count { beginEdit(now, observed: true); return }
             if now.cursor != previous.cursor {
                 clear()
             }
@@ -479,7 +488,7 @@ final class Assistant {
         guard old.sameTextPosition(c) else {
             if old.count != c.count ||
                 (!old.metadataOnly && !c.metadataOnly && old.before + old.after != c.before + c.after) {
-                observedEdit(c)
+                beginEdit(c, observed: true)
             } else {
                 clear()
                 baseline = c

@@ -426,13 +426,29 @@ final class FocusReader {
         }
         guard let frame = editor.frame else { return skip("no-frame") }
         let position = EditorPosition(field: field, pid: pid, count: count, cursor: cursor, frame: frame)
+        var invalidation = "focus-changed"
+        func sameInsertion() -> Bool {
+            guard editor.focused(), editor.value(kAXFocusedAttribute) as? Bool == true,
+                  let current = editor.insertion else { return false }
+            guard current.cursor == cursor, current.count == count else {
+                invalidation = "changed"
+                return false
+            }
+            return true
+        }
+        func pending(_ why: String) -> Capture? {
+            // A web editor may clear between the length and geometry calls.
+            // Never return the old position as a pending caret in that case.
+            guard !includeText || sameInsertion() else { return skip(invalidation) }
+            reason = why
+            return result
+        }
         if let axCaret {
             guard position.contains(axCaret) else {
                 // An off-screen insertion point is not a missing rectangle.
                 // Never override it with a client-supplied or estimated one.
                 guard !automatic, bundle == Policy.notion || draft else { return skip("off-field") }
-                reason = "off-field"
-                return result
+                return pending("off-field")
             }
             result.caret = axCaret
         } else {
@@ -445,8 +461,7 @@ final class FocusReader {
                 // Chromium can expose a placeholder line break during startup.
                 // Keep metadata only while waiting for a verified rectangle.
                 if automatic && result.nativePosition == nil { return skip("caret") }
-                reason = "caret"
-                return result
+                return pending("caret")
             }
             result.caret = located.rect
         }
@@ -472,14 +487,8 @@ final class FocusReader {
         var text = ""
         // An application can change modes in place. Confirm the original
         // focused control before each range operation, including the fallback.
-        var invalidation = "focus-changed"
         func stillFocused() -> Bool {
-            guard editor.focused(), editor.value(kAXFocusedAttribute) as? Bool == true,
-                  let current = editor.insertion else { return false }
-            guard current.cursor == cursor, current.count == count else {
-                invalidation = "changed"
-                return false
-            }
+            guard sameInsertion() else { return false }
             if bundle == Policy.openCode {
                 return Policy.openCodePrompt(role: editor.value(kAXRoleAttribute) as? String ?? "",
                                              identifier: editor.value(kAXIdentifierAttribute) as? String,

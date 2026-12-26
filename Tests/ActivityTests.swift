@@ -62,6 +62,45 @@ extension IMUnit {
                 check(saved.count == before + 1 && saved.last == raw,
                       "Return preserves original draft, marker, spaces and surrounding sentences")
             }
+            // The last key can already be visible to AX while the edit signal
+            // is in flight. WebKit then inserts a paragraph before IMK Return.
+            for delayedSample in [true, false] {
+                original = ""
+                session.handle(.activate)
+                original = "opti"
+                session.tick()
+                if delayedSample { session.handle(.edit) }
+                original += "\n\n"
+                if delayedSample { wait(0.025) } else { session.handle(.edit) }
+                let n = saved.count
+                session.handle(.enter)
+                check(saved.count == n + 1 && saved.last == "opti",
+                      delayedSample ? "a pending sample must preserve text before the WebKit paragraph"
+                                    : "a late edit signal must preserve text before the WebKit paragraph")
+            }
+            for suffix in ["\n", "\r\n", "\n\n"] {
+                original = ""
+                session.handle(.activate)
+                original = "Keep this newline.\n"
+                session.tick()
+                session.handle(.edit)
+                original += suffix
+                wait(0.025)
+                let n = saved.count
+                session.handle(.enter)
+                check(saved.count == n + 1 && saved.last == "Keep this newline.\n",
+                      "preserve prior user newlines when the sample sees Return first")
+            }
+            original = ""
+            session.handle(.activate)
+            original = "An explicit deletion."
+            session.handle(.edit)
+            original = ""
+            session.handle(.edit)
+            wait(0.025)
+            let n = saved.count
+            session.handle(.enter)
+            check(saved.count == n, "explicitly deleting a draft never arms an empty Enter")
             session.stop()
         }
         let engine = Delayed()
@@ -132,6 +171,7 @@ extension IMUnit {
             text = suffix.isEmpty ? "" : original + suffix
             let n = versions.count
             agent.tick() // the editor changed before the Return signal
+            wait(0.025)
             check(versions.count == n, "an observed newline or clear alone never saves")
             agent.handle(.enter)
             check(versions.count == n + 1 && versions.last == original, "AX ahead of IMK preserves original")

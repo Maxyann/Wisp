@@ -20,6 +20,7 @@ private final class TestEditor {
     var focused = true
     var reads = [String]()
     var ranges = [NSRange]()
+    var willLocate: (() -> Void)?
     var didQuery: (() -> Void)?
 
     static func range(_ start: Int, _ length: Int) -> AXValue {
@@ -52,7 +53,8 @@ private final class TestEditor {
 
     var access: EditorAccess {
         EditorAccess(field: field, pid: getpid(), attribute: attribute, settable: { self.writable.contains($0) },
-                     textAPI: { self.api }, caret: { _, _ in self.caret }, parameter: query, focused: { self.focused })
+                     textAPI: { self.api }, caret: { _, _ in self.willLocate?(); return self.caret },
+                     parameter: query, focused: { self.focused })
     }
 }
 
@@ -194,6 +196,15 @@ extension IMUnit {
         inconsistent.cursor = inconsistent.text.utf16.count + 1
         check(read(inconsistent) == nil && reader.reason == "changed" && inconsistent.reads.isEmpty,
               "an inconsistent cursor and length must not request text")
+        let disappearing = TestEditor()
+        disappearing.willLocate = { [weak disappearing] in
+            disappearing?.text = ""
+            disappearing?.caret = nil
+        }
+        check(read(disappearing, true, web) == nil && reader.reason == "changed" && disappearing.reads.isEmpty,
+              "a clear during the caret query must not return a stale pending position")
+        check(read(disappearing, true, web)?.count == 0 && disappearing.reads.isEmpty,
+              "revalidate a cleared editor without fetching text")
         let rich = TestEditor()
         rich.text = "你好🙂 I want to opti today"
         rich.cursor = "你好🙂 I want to opti".utf16.count
