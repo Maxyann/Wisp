@@ -9,6 +9,10 @@ import Carbon.HIToolbox
     static let recovery = CommandLine.arguments.contains("--drop-signals")
     static let activityTest = CommandLine.arguments.contains("--activity")
     static let web = CommandLine.arguments.contains("--web")
+    static let discover = CommandLine.arguments.contains("--discover")
+    static let nativeCaret = CommandLine.arguments.contains("--imk-caret")
+    static var lastLocated: InputCaret?
+    static var shownAt = CGRect.zero
     static let client = Client(web ? "webkit" : "native", draft: true)
     static let panel = HintPanel()
     static let engine = FixtureModel.selected()
@@ -41,8 +45,20 @@ import Carbon.HIToolbox
         if engine is FixtureModel { try verifyStrip() }
         let source = try isolated ? nil : IMSource()
         defer { source?.restore() }
+        if discover {
+            guard !isolated, engine is FixtureModel, !nativeCaret || !web else { throw Failure.safety }
+            let bin = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            client.child.executableURL = bin.appendingPathComponent("WispTestEditor.app/Contents/MacOS/WispTestEditor")
+            if nativeCaret { client.child.arguments = ["native", "--imk-caret"] }
+        } else if nativeCaret { throw Failure.safety }
         try client.start()
         defer { client.stop() }
+        if discover {
+            guard focused, let app = NSWorkspace.shared.frontmostApplication,
+                  let id = app.bundleIdentifier, id == "org.example.WispTestEditor",
+                  !Policy.classicApps.contains(id), app.activationPolicy == .regular else { throw Failure.wrongFocus }
+            print("Testing automatic detection in an unlisted foreground app")
+        }
         if recovery {
             guard !isolated else { throw Failure.unavailable }
             // The companion starts with an existing partial word. Send the
@@ -62,7 +78,9 @@ import Carbon.HIToolbox
         }
         agent = Assistant(read: { full in
             guard isolated || Signal.selected, focused else { return nil }
-            guard let c = client.reader.readFront(pid: pid, includeText: full, expected: full ? field : nil)
+            let sample = discover ? client.reader.capture(only: pid, includeText: full)
+                                  : client.reader.readFront(pid: pid, includeText: full, expected: full ? field : nil)
+            guard let c = sample
             else { report("no capture \(client.reader.reason)"); return nil }
             report("read full=\(full) cursor=\(c.cursor) count=\(c.count) metadata=\(c.metadataOnly) \(client.reader.reason)")
             if !full { field = c.field }
@@ -71,11 +89,18 @@ import Carbon.HIToolbox
             return c
         }, engine: engine, activity: activity, display: { card, rect in
             current = card
+            shownAt = rect
             panel.show(card, at: rect)
         })
         panel.dismiss = agent.closeHint
-        let port = isolated ? nil : Signal.listen(availability: agent.availability) { s in
+        let port = isolated ? nil : Signal.listen(availability: agent.availability, locate: { caret in
+            guard focused, caret.pid == pid else { return }
+            lastLocated = caret
+            tabs += 1
+            agent.handleLocatedTab(caret, reader: client.reader)
+        }) { s in
             guard focused, !recovery || s == .tab else { return }
+            if s != .activate { client.reader.clearCaret() }
             report("signal \(s)")
             if s == .tab { tabs += 1 }
             if s == .edit { edits += 1 }
@@ -102,6 +127,7 @@ import Carbon.HIToolbox
         client.wait(0.25)
         guard focused else { throw Failure.wrongFocus }
         try source?.select(in: client)
+        if nativeCaret { try testNativeCaret(); return }
         if activityTest {
             try testActivity()
             return
@@ -157,6 +183,40 @@ import Carbon.HIToolbox
         }
         guard reads == client.reader.rangeReads, !panel.isVisible else { throw Failure.safety }
         print("PASS passive focus, per-row explanation, collapse, selection, search/password zero reads")
+    }
+
+    // An empty selection in the first row catches a one-line coordinate
+    // error. A second row also has to follow the caret rather than the field.
+    static func testNativeCaret() throws {
+        var first: CGRect?
+        for (index, keys) in ["opti", "I want to youhua'", "First.↵She go home. "].enumerated() {
+            try client.send("editor||")
+            client.wait(0.25)
+            lastLocated = nil
+            let reads = client.reader.rangeReads
+            expected = keys.replacingOccurrences(of: "↵", with: "\n")
+            try client.send("type|" + keys)
+            client.wait(0.45)
+            guard Signal.selected, focused, agent.availability.route == .locate, current == nil,
+                  requests.count == index, client.reader.rangeReads == reads else { throw Failure.safety }
+            try client.tab()
+            client.wait(0.35)
+            guard let point = lastLocated, point.rect == shownAt, point.cursor == expected.utf16.count,
+                  focused, !panel.isKeyWindow, panel.isVisible, tabs == index + 1,
+                  requests.count == index + 1, requests.last?.outcome == .ok else { throw Failure.missingSignal }
+            if index < 2 {
+                guard current?.words.contains("optimize") == true, current?.pinyin == (index == 1),
+                      panel.frame.height == 30 else { throw Failure.ui }
+                first = point.rect
+            } else {
+                guard let first, point.rect.minY >= first.maxY - 1,
+                      case .results(let rows) = current?.check, rows.first?.to == "She goes" else { throw Failure.ui }
+            }
+        }
+        try client.send("select||")
+        client.wait(0.25)
+        guard agent.availability.route == .pass, !panel.isVisible else { throw Failure.safety }
+        print("PASS native IMK geometry on two rows without AX rectangles, one request per Tab")
     }
 
     // Use the same panel for each transition, including a caret with just

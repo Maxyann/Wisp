@@ -107,11 +107,12 @@ The legacy `./wisp start --send-to-pi` command keeps its original app list and r
 
 Run `make test` for offline checks of editor detection, sensitive controls, caret fallback and hint behavior. With existing Accessibility access, `make test-ime-compat` also checks a windowless AppKit editor in a separate process and sends synthetic Tab messages through an isolated local port. It leaves the running assistant and input source alone.
 
-The GUI tests below use synthetic text. Only `test-ime-tab` uses offline replies. The other commands call the live model. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
+The GUI tests below use synthetic text. `test-ime-tab` and `test-ime-discovery` use offline replies. The other commands call the live model. Stop the assistant first and keep the Mac unlocked. These tests temporarily focus dedicated windows and restore the original input source.
 
 | Command | What it checks |
 | --- | --- |
 | `make test-ime-tab` | Installed input source, real Tab presses, stable strip height and position, hints and grammar with offline replies |
+| `make test-ime-discovery` | Automatic recognition of an unlisted AppKit and WebKit test app, plus real Tab and two-line caret tracking when Accessibility returns no rectangles |
 | `make test-ime-live` | Native AppKit and WebKit editors, suggestions, manual grammar review, protected fields |
 | `make test-ime-browser` | A local page in an isolated Google Chrome profile |
 | `make test-ime-switch` | Switch between three Chrome editors without Return and check that old suggestions clear and new ones stay visible |

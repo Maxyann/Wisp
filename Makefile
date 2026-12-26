@@ -2,6 +2,7 @@ BUILD := .build
 COMMON := $(filter-out Sources/Command.swift,$(wildcard Sources/*.swift)) InputMethod/Link.swift InputMethod/Review.swift InputMethod/Assistant.swift InputMethod/Panel.swift
 SWIFTC := xcrun swiftc -swift-version 5 -module-cache-path $(BUILD)/module-cache
 IM := $(BUILD)/WordHintIME.app
+TEST_APP := $(BUILD)/WispTestEditor.app
 ICONS := $(BUILD)/WordHint.icns $(BUILD)/WordHintTemplate.tiff
 INPUT := InputMethod/Link.swift
 INSTALL := $(HOME)/Library/Input Methods/WordHintIME.app
@@ -24,6 +25,13 @@ $(BUILD)/unit: $(COMMON) Tests/Unit.swift | $(BUILD)
 
 $(BUILD)/fixture: Tests/Fixture.swift | $(BUILD)
 	$(SWIFTC) -parse-as-library $< -o $@
+
+$(TEST_APP)/Contents/_CodeSignature/CodeResources: $(BUILD)/fixture Tests/Fixture.plist
+	mkdir -p $(TEST_APP)/Contents/MacOS
+	cp Tests/Fixture.plist $(TEST_APP)/Contents/Info.plist
+	cp $(BUILD)/fixture $(TEST_APP)/Contents/MacOS/WispTestEditor
+	codesign --force --sign - $(TEST_APP)
+	codesign --verify --strict $(TEST_APP)
 
 $(BUILD)/chain: $(COMMON) Tests/FixtureClient.swift Tests/Samples.swift Tests/TestDisplay.swift Tests/EndToEnd.swift | $(BUILD)
 	$(SWIFTC) -O $^ -o $@
@@ -107,6 +115,12 @@ $(BUILD)/im-live: $(COMMON) Tests/IMSource.swift Tests/FixtureClient.swift Tests
 test-ime-tab: $(BUILD)/fixture $(BUILD)/im-live
 	$(BUILD)/im-live --offline
 	$(BUILD)/im-live --offline --web
+
+.PHONY: test-ime-discovery
+test-ime-discovery: $(TEST_APP)/Contents/_CodeSignature/CodeResources $(BUILD)/im-live
+	$(BUILD)/im-live --offline --discover
+	$(BUILD)/im-live --offline --discover --web
+	$(BUILD)/im-live --offline --discover --imk-caret
 
 test-activity-live: $(BUILD)/fixture $(BUILD)/im-live
 	$(BUILD)/im-live --activity

@@ -63,7 +63,9 @@ struct InputCaret: Equatable {
         var actual = NSRange(location: NSNotFound, length: 0)
         var rect = firstRect(selection, &actual)
         guard actual == selection else { return nil }
-        rect.origin.y = screenTop - rect.maxY
+        // IMK reports the insertion line's top edge as the origin. Subtracting
+        // the height again places the hint a full line above the caret.
+        rect.origin.y = screenTop - rect.origin.y
         return InputCaret(pid: pid, cursor: selection.location, rect: rect)
     }
 

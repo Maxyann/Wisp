@@ -101,9 +101,17 @@ extension IMUnit {
             check(!Policy.safe(role: kAXTextFieldRole, subrole: nil, labels: [name], bundle: app, discoverChat: true),
                   "ordinary form fields keep Tab")
         }
+        for name in ["Chat input", "chat_input", "chatInput", "chat-prompt", "chatPrompt", "message_composer"] {
+            for role in [kAXComboBoxRole, kAXTextFieldRole] {
+                check(Policy.safe(role: role, subrole: nil, labels: [], bundle: app, identifier: name,
+                                  expanded: false, discoverChat: true), "recognize common chat identifier formats")
+            }
+        }
         for name in ["Password", "terminal", "username", "login", "验证码", "ssh", "搜索", "URL", "pin",
                      "e-mail", "credit card", "cc-number", "2fa", "one-time-code", "API key", "xterm", "bash",
-                     "seed_phrase", "private-key", "recovery-code", "api_key", "SSHClient"] {
+                     "seed_phrase", "private-key", "recovery-code", "api_key", "SSHClient",
+                     "privateKey", "cardNumber", "oneTimeCode", "PINEntry", "recoveryKey", "auth_code",
+                     "securityCode", "phoneNumber", "seedPhrase", "ccNumber"] {
             for role in [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole] {
                 check(!Policy.safe(role: role, subrole: nil, labels: ["Chat input", name], bundle: app,
                                    expanded: false, discoverChat: true), "sensitive metadata wins over chat label")
@@ -159,6 +167,33 @@ extension IMUnit {
         refused { $0.frame = .zero }
         refused { $0.caret = CGRect(x: 900, y: 400, width: 1, height: 16) }
         refused { $0.focused = false }
+        let cleared = TestEditor()
+        var access = cleared.access
+        var samples = 0
+        access.batch = { keys in
+            if keys.contains(kAXSelectedTextRangeAttribute) {
+                check(keys == [kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute],
+                      "read cursor and character count together")
+                samples += 1
+                if samples == 2 { cleared.text = "" }
+            }
+            return cleared.attribute
+        }
+        check(reader.readEditor(access, host: web, includeText: true) == nil &&
+              reader.reason == "changed" && samples == 2 && cleared.reads.isEmpty,
+              "a clear during preflight permits a fresh check without reading the stale range")
+        check(reader.readEditor(access, host: web, includeText: true)?.count == 0 &&
+              reader.reason == "empty" && cleared.reads.isEmpty, "confirm the clear without a text request")
+        cleared.focused = false
+        check(read(cleared) == nil && reader.reason == "focus-changed", "ignore a clear in a previous field")
+        let interrupted = TestEditor()
+        interrupted.didQuery = { [weak interrupted] in interrupted?.focused = false }
+        check(read(interrupted) == nil && reader.reason == "focus-changed" && interrupted.reads.count == 1,
+              "an actual focus change must not retry")
+        let inconsistent = TestEditor()
+        inconsistent.cursor = inconsistent.text.utf16.count + 1
+        check(read(inconsistent) == nil && reader.reason == "changed" && inconsistent.reads.isEmpty,
+              "an inconsistent cursor and length must not request text")
         let rich = TestEditor()
         rich.text = "你好🙂 I want to opti today"
         rich.cursor = "你好🙂 I want to opti".utf16.count
@@ -274,7 +309,7 @@ private extension IMUnit {
             }
         }
         let caret = locate(point, unmarked)!
-        check(caret.rect == CGRect(x: 100, y: 24, width: 0, height: 16), "convert AppKit coordinates to AX")
+        check(caret.rect == CGRect(x: 100, y: 40, width: 0, height: 16), "convert IMK top edge to AX once")
         check(locate(unmarked, unmarked) == nil && locate(point, unmarked, mismatched: true) == nil &&
               locate(NSRange(location: 1, length: 2), unmarked) == nil &&
               locate(point, NSRange(location: 1, length: 1)) == nil, "selection and composition do not locate")

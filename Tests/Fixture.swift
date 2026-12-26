@@ -1,6 +1,12 @@
 import AppKit
 import WebKit
 
+// Exercise the installed input source's real IMK client. Suppress only AX
+// rectangles, leaving the NSTextInputClient implementation untouched.
+private final class NativeCaretField: NSTextView {
+    override func accessibilityFrame(for range: NSRange) -> NSRect { .zero }
+}
+
 // A separate test-only app. It owns all fields and accepts synthetic edit
 // commands solely over its parent's pipe. No system-wide synthetic key events.
 @main
@@ -41,7 +47,8 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSTe
             """
             web.loadHTMLString(page, baseURL: nil)
         } else {
-            view = NSTextView(frame: NSRect(x: 20, y: 170, width: 550, height: 70))
+            let frame = NSRect(x: 20, y: 170, width: 550, height: 70)
+            view = CommandLine.arguments.contains("--imk-caret") ? NativeCaretField(frame: frame) : NSTextView(frame: frame)
             view.font = .systemFont(ofSize: 18)
             view.isAutomaticSpellingCorrectionEnabled = false
             view.isContinuousSpellCheckingEnabled = false

@@ -79,8 +79,15 @@ struct EditorAccess {
     var batch: (([String]) -> Lookup)?
 
     func value(_ key: String) -> CFTypeRef? { attribute(key).1 }
-    var selection: CFRange? {
-        AX.unpack(value(kAXSelectedTextRangeAttribute), .cfRange, CFRange())
+    var insertion: (cursor: Int, count: Int)? {
+        // Return can clear a web editor between two AX requests. Ask for
+        // both values together when the host supports batched reads.
+        let get = batch?([kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]) ?? attribute
+        guard let selection = AX.unpack(get(kAXSelectedTextRangeAttribute).1, .cfRange, CFRange()),
+              selection.length == 0, selection.location >= 0, selection.location != NSNotFound,
+              let count = get(kAXNumberOfCharactersAttribute).1 as? Int,
+              count >= 0, count != NSNotFound else { return nil }
+        return (selection.location, count)
     }
     var frame: CGRect? {
         guard let origin = AX.unpack(value(kAXPositionAttribute), .cgPoint, CGPoint.zero),

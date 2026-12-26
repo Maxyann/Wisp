@@ -53,12 +53,23 @@ enum Policy {
     ])
     static let singleLineLabels = ["message", "composer", "comment", "reply", "chat-input", "chatinput",
                                    "消息", "发言", "评论", "回复"]
-    private static let chatLabels = ["chat input", "chat-input", "chatinput", "chat prompt", "chat-prompt",
-                                     "message input", "message-input", "messageinput", "message composer",
-                                     "message-composer", "type a message", "send a message", "ask anything",
-                                     "chatbox", "chat-box", "chat box", "ask a question", "write a message",
-                                     "输入消息", "輸入訊息", "对话输入", "對話輸入", "输入问题", "提出问题",
-                                     "说点什么", "說點什麼", "傳送訊息", "輸入問題"]
+    // A visible label and its DOM/AX identifier often use different separators
+    // (Chat input, chat_input, chatInput). Apply the same rule to exclusions.
+    private static func joinedLabel(_ name: String) -> String {
+        name.filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+    }
+    private static let chatLabels = [
+        "chat input", "chat prompt", "message input", "message composer", "type a message",
+        "send a message", "ask anything", "chat box", "ask a question", "write a message",
+        "输入消息", "輸入訊息", "对话输入", "對話輸入", "输入问题", "提出问题",
+        "说点什么", "說點什麼", "傳送訊息", "輸入問題"
+    ].map(joinedLabel)
+    private static let sensitiveLabels = [
+        "private key", "api key", "credit card", "one time code", "pin code", "pin entry",
+        "shell input", "shell prompt", "ssh client", "security code", "access key", "auth code",
+        "recovery code", "recovery phrase", "recovery key", "seed phrase", "card number",
+        "cc-number", "cc-csc", "sign in", "user name", "e-mail", "phone number"
+    ].map(joinedLabel)
     // Both Grok apps also host non-chat controls. Only their verified prompt
     // editor qualifies, even when another control reports an editable role.
     static func acceptsEditor(bundle: String?, role: String, classes: [String]) -> Bool {
@@ -111,40 +122,32 @@ enum Policy {
         if let placeholder, bundle != openCode || placeholder != "Ask anything, / for commands, @ for context…" {
             labels.append(placeholder)
         }
-        func matches(_ tags: [String]) -> Bool {
-            labels.contains { label in
-                let text = label.lowercased()
-                return tags.contains(where: text.contains)
-            }
+        let names = labels.map { $0.lowercased() }
+        let joined = names.map(joinedLabel)
+        func matches(_ values: [String], _ tags: [String]) -> Bool {
+            values.contains { name in tags.contains(where: name.contains) }
         }
+        guard !matches(joined, sensitiveLabels) else { return false }
         if discoverChat && bundle != openCode {
             guard expanded != true else { return false }
             // A generic picker, an unlabeled "prompt" or an open completion
             // menu must retain native Tab. Require explicit chat semantics.
             if role == kAXComboBoxRole {
-                guard expanded == false, matches(chatLabels) else { return false }
+                guard expanded == false, matches(joined, chatLabels) else { return false }
             }
         }
-        if role == kAXTextFieldRole && !matches(singleLineLabels) {
-            guard discoverChat, matches(chatLabels) else { return false }
+        if role == kAXTextFieldRole && !matches(names, singleLineLabels) {
+            guard discoverChat, matches(joined, chatLabels) else { return false }
         }
         let blocked = ["search", "find", "filter", "address", "location", "urlbar", "omnibox", "lookup",
                        "password", "passwd", "secure", "secret", "passcode", "otp", "token", "verification",
-                       "credential", "private key", "api key", "apikey", "credit card", "terminal", "xterm",
-                       "console", "command", "monaco", "one-time-code", "username", "login", "pin code",
+                       "credential", "terminal", "xterm", "console", "command", "monaco", "login",
                        "搜索", "搜尋", "查找", "查詢", "查询", "筛选", "終端", "控制台", "主控台",
-                       "webshell", "powershell", "shellinput", "shellprompt", "shell-input", "ssh-client",
-                       "one time code", "security code", "access key", "recovery code", "recovery phrase",
-                       "seed phrase", "keychain", "card number", "cc-number", "cc-csc", "passphrase", "sshclient",
-                       "sign-in", "sign in", "signin", "user-name", "e-mail", "email", "phone number",
+                       "webshell", "powershell", "keychain", "passphrase",
                        "地址栏", "密码", "密碼", "口令", "密钥", "验证码", "驗證碼", "终端", "命令",
                        "密鑰", "助记词", "助記詞", "登录", "登入", "信用卡", "邮箱", "手機號", "手机号"]
-        return !labels.contains { label in
-            let text = label.lowercased()
-            let normalized = text.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
-            if blocked.contains(where: { text.contains($0) || (normalized != text && normalized.contains($0)) }) {
-                return true
-            }
+        return !names.contains { text in
+            if blocked.contains(where: text.contains) { return true }
             let parts = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             return parts.contains {
                 ["shell", "tty", "cli", "repl", "bash", "zsh", "ssh", "url", "pin", "cvv", "cvc",
@@ -319,8 +322,8 @@ final class FocusReader {
         if includeText && baselineField == nil { return skip("no-baseline") }
         let expected = includeText ? baselineField : nil
         var result = readFront(pid: pid, includeText: includeText, host: host, expected: expected)
-        // Chrome can clear a composer between the range read and final checks,
-        // just before IMK delivers Return. Revalidate that same editor once.
+        // Web editors can clear a composer as IMK delivers Return. Revalidate
+        // a changed insertion point once, bound to the same focused element.
         if draft, includeText, let expected, result == nil, reason == "changed" || reason == "no-bounded-text",
            front.isActive, !IsSecureEventInputEnabled() {
             result = readFront(pid: pid, includeText: true, host: host, expected: expected)
@@ -399,16 +402,15 @@ final class FocusReader {
             return Capture(field:field,count:0,cursor:0,before:"",after:"",caret:.zero,
                            metadataOnly:true,composing:true)
         }
-        guard let selection = editor.selection, selection.length == 0, selection.location >= 0,
-              let count = editor.value(kAXNumberOfCharactersAttribute) as? Int, count != NSNotFound,
-              selection.location <= count else { return skip("selection") }
+        guard let (cursor, count) = editor.insertion else { return skip("selection") }
+        guard cursor <= count else { return skip("changed") }
         guard !draft || bundle == Policy.notion || count <= Draft.limit else { return skip("oversized") }
         let api = automatic ? editor.textAPI() : (draft ? EditorText.both : .plain)
         guard let api else { return skip("no-range-api") }
-        let cursor = selection.location
         // The input source can show its idle status in an empty editor if
         // the host exposes a verified caret. It never requests an empty draft.
         if count == 0 && (!draft || includeText) {
+            guard editor.focused() else { return skip("focus-changed") }
             reason = "empty"
             return Capture(field: field, count: 0, cursor: 0, before: "", after: "", caret: .zero)
         }
@@ -470,11 +472,14 @@ final class FocusReader {
         var text = ""
         // An application can change modes in place. Confirm the original
         // focused control before each range operation, including the fallback.
+        var invalidation = "focus-changed"
         func stillFocused() -> Bool {
-            guard editor.focused(), let selection = editor.selection,
-                  selection.location == cursor, selection.length == 0,
-                  editor.value(kAXNumberOfCharactersAttribute) as? Int == count,
-                  editor.value(kAXFocusedAttribute) as? Bool == true else { return false }
+            guard editor.focused(), editor.value(kAXFocusedAttribute) as? Bool == true,
+                  let current = editor.insertion else { return false }
+            guard current.cursor == cursor, current.count == count else {
+                invalidation = "changed"
+                return false
+            }
             if bundle == Policy.openCode {
                 return Policy.openCodePrompt(role: editor.value(kAXRoleAttribute) as? String ?? "",
                                              identifier: editor.value(kAXIdentifierAttribute) as? String,
@@ -491,10 +496,10 @@ final class FocusReader {
                 maxRange = max(maxRange, range.length)
                 return editor.parameter(key, range)
             }
-            guard let bounded else { return skip(lostFocus ? "focus-changed" : "no-bounded-text") }
+            guard let bounded else { return skip(lostFocus ? invalidation : "no-bounded-text") }
             text = bounded
         }
-        guard stillFocused() else { return skip("changed") }
+        guard stillFocused() else { return skip(invalidation) }
         if let line {
             guard let current = AX.line(field, at: cursor, count: count), current.location == line.location,
                   current.length == line.length, !text.dropLast().contains(where: \.isNewline),
