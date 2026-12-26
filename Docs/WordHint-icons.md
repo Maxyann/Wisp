@@ -10,7 +10,7 @@ Wisp uses the **Mint** palette (01 · 薄荷青). The [app icon](../InputMethod/
 
 ![Idle and expanded strips with history off and on](Wisp-Flow/Spacing.png)
 
-The idle strip is 50 × 26 pt. The icon and history dot stay in place as Tab reveals hints. Near the right edge of the screen, the text can open to the left. Waiting, word suggestions, pinyin and single-line notices share the same height. Only the list of grammar edits expands vertically.
+The idle strip is 50 × 30 pt. The icon and history dot stay in place as Tab reveals hints. Near the right edge of the screen, the text can open to the left. Waiting, word suggestions, pinyin and single-line notices share the same height. Only the list of grammar edits expands vertically.
 
 ## Building the icons
 

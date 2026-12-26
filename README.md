@@ -8,7 +8,7 @@
 
 Wisp is a macOS input source for people who write in English and sometimes think in Chinese. By default, a small icon beside the caret shows whether draft history is on (yellow dot) or off (gray dot). **Press Tab alone** to ask for a hint. The strip stays the same height as words appear. Editing collapses the result. Wisp never inserts a suggestion, rewrites your draft, or submits a message.
 
-<p align="center"><img src="Docs/status.png" height="32" alt="History off">　<img src="Docs/status-recording.png" height="32" alt="History on">　<img src="Docs/words.png" height="32" alt="Word suggestions after opti and Tab"></p>
+<p align="center"><img src="Docs/status.png" height="30" alt="History off">　<img src="Docs/status-recording.png" height="30" alt="History on">　<img src="Docs/words.png" height="30" alt="Word suggestions after opti and Tab"></p>
 
 > **Before you start**
 >
@@ -32,7 +32,7 @@ Type one of these examples in a blank TextEdit document. Leave the cursor at the
 - **A space before the caret** starts a grammar and usage check when you press Tab. In mid-sentence, the check includes the words after the caret. After sentence-ending punctuation and a space, it checks the sentence you just finished. Expand a row for an explanation in Simplified Chinese. Click **收起** to collapse the panel.
 - When Wisp accepts Tab, the caret stays in place and no tab character is inserted. Modified keys such as Shift+Tab retain their normal behavior.
 
-<p align="center"><img src="Docs/pinyin.png" height="32" alt="Wisp suggests optimize after youhua' and Tab"></p>
+<p align="center"><img src="Docs/pinyin.png" height="30" alt="Wisp suggests optimize after youhua' and Tab"></p>
 
 <details>
 <summary>See a grammar check with six separate suggestions</summary>

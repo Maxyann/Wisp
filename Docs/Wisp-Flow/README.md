@@ -14,7 +14,7 @@ Wisp ships with **01 · 薄荷青 (Mint)**. The lowercase **w** follows one curv
 
 ![The compact and expanded strip with draft history off and on](Spacing.png)
 
-The strip is 26 pt high with 8 pt between the icon, status dot, divider and visible text. Both ends use the same 8 pt inset. The icon and dot stay aligned with the caret through waiting, results and dismissal.
+The strip is 30 pt high with 8 pt between the icon, status dot, divider and visible text. Both ends use the same 8 pt inset. The icon and dot stay aligned with the caret through waiting, results and dismissal.
 
 The menu bars are simulated. The strips are AppKit renders of [the actual panel](../../InputMethod/Panel.swift) using sample words. The build uses the files in [InputMethod/Icons](../../InputMethod/Icons).
 

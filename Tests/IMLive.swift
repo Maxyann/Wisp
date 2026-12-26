@@ -171,23 +171,30 @@ import Carbon.HIToolbox
                       Card(waiting: true, pinyin: true), Card(words: ["cat"], pinyin: true),
                       Card(notice: .empty), Card(notice: .failed), Card(check: .busy),
                       Card(check: .noEnglish), Card(check: .failed), Card(check: .results([])), Card()]
-        for point in [CGPoint(x: safe.midX, y: safe.midY), CGPoint(x: safe.maxX - 5, y: safe.maxY - 36),
-                      CGPoint(x: safe.minX + 5, y: safe.maxY - 12)] {
+        let expectedHeight: CGFloat = 30
+        let threshold = safe.maxY - expectedHeight - 7
+        for point in [CGPoint(x: safe.midX, y: safe.midY), CGPoint(x: safe.maxX - 5, y: threshold),
+                      CGPoint(x: safe.minX + 5, y: threshold + 1)] {
             let rect = CGRect(x: point.x, y: screen.frame.maxY - point.y, width: 1, height: 18)
             var idle: [CGRect]?
             for card in states {
                 strip.show(card, at: rect)
-                guard strip.isVisible, !strip.isKeyWindow, strip.frame.height == 26,
+                guard strip.isVisible, !strip.isKeyWindow, strip.frame.height == expectedHeight,
+                      (strip.frame.minY >= point.y) == (point.y <= threshold),
                       safe.insetBy(dx: -1, dy: -1).contains(strip.frame),
                       let view = strip.contentView, view.subviews.first is NSImageView,
                       view.subviews.count >= 2 else { throw Failure.ui }
                 let badge = view.subviews.prefix(2).map { strip.convertToScreen($0.convert($0.bounds, to: nil)) }
                 if idle == nil { idle = badge }
-                guard badge == idle, children(view).allSatisfy({ view.bounds.contains($0.convert($0.bounds, to: view)) }),
-                      card.idle || children(view).contains(where: { $0 is NSTextField }) else { throw Failure.ui }
+                let elements = children(view)
+                let buttons = elements.compactMap { $0 as? NSButton }
+                guard badge == idle, badge.allSatisfy({ $0.midY == strip.frame.midY }),
+                      elements.allSatisfy({ view.bounds.contains($0.convert($0.bounds, to: view)) }),
+                      buttons.allSatisfy({ $0.convert($0.bounds, to: view).midY == view.bounds.midY }),
+                      card.idle || elements.contains(where: { $0 is NSTextField }) else { throw Failure.ui }
             }
         }
-        print("PASS fixed 26 pt strip, stable icon and dot through Tab, notices and collapse at screen edges")
+        print("PASS fixed 30 pt strip, stable icon and dot through Tab, notices and collapse at screen edges")
     }
 
     static func quickTab() throws {

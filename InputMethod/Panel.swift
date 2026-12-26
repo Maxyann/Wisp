@@ -37,7 +37,7 @@ final class HintPanel: NSPanel {
     private var state: Card?
     private var caret = CGRect.zero
     private var expanded: Int?
-    private let stripHeight: CGFloat = 26
+    private let stripHeight: CGFloat = 30
     private let mint = NSColor(srgbRed: 0.52, green: 0.91, blue: 0.78, alpha: 1)
     private let soft = NSColor(white: 0.74, alpha: 1)
     private let wash = NSColor(white: 1, alpha: 0.07)
@@ -191,7 +191,7 @@ final class HintPanel: NSPanel {
             if !append(word, size: 14, color: .white) { break }
         }
         if card.check != .closed {
-            let close = button("收起", CGRect(x: x, y: 3, width: 40, height: 20), in: hints, tint: wash, action: dismiss)
+            let close = button("收起", CGRect(x: x, y: height / 2 - 10, width: 40, height: 20), in: hints, tint: wash, action: dismiss)
             _ = label("收起", size: 12, color: .white, in: close, x: 6, y: 2)
             x = close.frame.maxX + gap
         }

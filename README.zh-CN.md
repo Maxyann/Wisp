@@ -8,7 +8,7 @@
 
 Wisp 是一款 macOS 英文输入法。平时光标旁只有图标和记录状态，灰点表示关闭，黄点表示开启。**单独按 Tab** 才会请求提示。候选词横向展开，提示条高度不变。继续编辑就收起结果。Wisp 不会替你插入候选、改写原文或发送消息。
 
-<p align="center"><img src="Docs/status.png" height="32" alt="记录已关闭">　<img src="Docs/status-recording.png" height="32" alt="记录已开启">　<img src="Docs/words.png" height="32" alt="在 opti 后按 Tab 查看英文候选"></p>
+<p align="center"><img src="Docs/status.png" height="30" alt="记录已关闭">　<img src="Docs/status-recording.png" height="30" alt="记录已开启">　<img src="Docs/words.png" height="30" alt="在 opti 后按 Tab 查看英文候选"></p>
 
 > **使用前请注意**
 >
@@ -32,7 +32,7 @@ Wisp 是一款 macOS 英文输入法。平时光标旁只有图标和记录状�
 - **空格**后按 Tab 检查当前整句的语法和用法。光标在句中时会包含后半句，在句末标点后的空格处会检查刚写完的句子。点一行看简短中文解释，点「收起」回到状态栏。
 - Wisp 接受提示请求时，Tab 不会插入制表符或切换输入框。Shift+Tab 等组合键保留原用途。
 
-<p align="center"><img src="Docs/pinyin.png" height="32" alt="在 youhua' 后按 Tab 显示拼音候选 optimize"></p>
+<p align="center"><img src="Docs/pinyin.png" height="30" alt="在 youhua' 后按 Tab 显示拼音候选 optimize"></p>
 
 <details>
 <summary>查看一个句子中六处错误的独立建议</summary>
